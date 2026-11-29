@@ -1,0 +1,48 @@
+{
+  "schemaVersion": 1,
+  "candidateType": "local-source-package",
+  "repository": "https://github.com/bojii-custom-harness/agent-system-sshdeck.git",
+  "sourceCommit": "1d359633f4b1ece5150bbbf7b5e03993b6e0f5b6",
+  "package": {
+    "name": "agent-system-sshdeck",
+    "version": "0.1.8"
+  },
+  "archive": {
+    "filename": "agent-system-sshdeck-0.1.8.tgz",
+    "bytes": 93964,
+    "sha256": "eab02f9871e1bf604efc30ddc01dacf90fbaa36b6123fa6416e78fc57ba38c88"
+  },
+  "reproducibility": {
+    "packRuns": 2,
+    "archiveSha256Matches": true,
+    "fileListsMatch": true,
+    "archiveSizesMatch": true
+  },
+  "files": [
+    ".opencode/skills/agent-system-sshdeck/SKILL.md",
+    ".opencode/skills/agent-system-sshdeck/references/install.md",
+    "README.md",
+    "bin/sshdeck.js",
+    "docs/service-api.md",
+    "docs/service-deployment.md",
+    "lib/docker-setup.js",
+    "lib/service-client.js",
+    "lib/service-contract.js",
+    "lib/service-server.js",
+    "lib/service-store.js",
+    "lib/ssh.js",
+    "package.json",
+    "public/connection-guide.js",
+    "public/managed-runtimes.js",
+    "public/terminal.js",
+    "public/workspace.css",
+    "public/workspace.js"
+  ],
+  "publication": {
+    "officialRelease": "not performed",
+    "gitTag": "not created",
+    "registryPublish": "not performed",
+    "deployment": "not performed",
+    "agentSystemDeploymentPin": "unchanged"
+  }
+}
