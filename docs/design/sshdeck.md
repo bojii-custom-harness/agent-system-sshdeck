@@ -77,3 +77,5 @@ CLI 與前端都提供完整互動 shell，支援需要終端機輸入的操作�
 第一版採 Node.js 20+／npm，SSH 傳輸使用 `ssh2`，瀏覽器終端機使用本機供應的 xterm.js 與 WebSocket。CLI 與本機瀏覽器介面共用資料、金鑰、信任與診斷能力；操作及備份方式記錄於根目錄 `README.md`。
 
 本輪 Windows 與 Linux 實機／隔離測試通過；macOS 仍為相容性目標，但依使用者決定本輪不測，未宣稱已驗證。完整證據與技術細節見 `.scratch/sshdeck/issues/` 各票單。
+
+後續 SSHDeck 遠端 Docker 自動配置變更另以[獨立規格](../../.scratch/sshdeck-guided-ui/changes/remote-docker-setup/spec.md)追蹤：SSHDeck UI 可在使用者確認後，對 Ubuntu 24.04／26.04 主機安裝／啟動 Docker；不自動授予 docker 群組權限，也不修改既有容器資料。

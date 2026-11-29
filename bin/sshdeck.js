@@ -10,6 +10,7 @@ const { randomUUID } = require('node:crypto');
 const { StringDecoder } = require('node:string_decoder');
 const { WebSocketServer, WebSocket } = require('ws');
 const ssh = require('../lib/ssh');
+const { dockerSetupCommand } = require('../lib/docker-setup');
 
 function normalizeBasePath(value = '') {
   if (typeof value !== 'string') throw new Error('SSHDECK_BASE_PATH 必須是絕對路徑');
@@ -490,6 +491,7 @@ const page = `<!doctype html>
     <div role="tablist" aria-label="工作區分頁" aria-orientation="vertical">
       <button id="hosts-tab" type="button" role="tab" aria-controls="hosts-panel" aria-selected="true">主機操作</button>
       <button id="guide-tab" type="button" role="tab" aria-controls="guide-panel" aria-selected="false" tabindex="-1">建立指南</button>
+      <button id="containers-tab" type="button" role="tab" aria-controls="containers-panel" aria-selected="false" tabindex="-1" hidden>容器管理</button>
     </div>
   </nav>
 </aside>
@@ -509,7 +511,8 @@ const page = `<!doctype html>
   <section id="host-workspace" aria-labelledby="target-heading" hidden>
     <h3 id="target-heading">操作目標：<span id="target-alias"></span></h3>
     <dl class="target-info"><dt>主機位址</dt><dd id="target-address"></dd><dt>登入帳號</dt><dd id="target-username"></dd></dl>
-    <div id="host-actions"><button id="connect-host" type="button">連線</button><button id="check-selected-host" type="button">立即檢查</button></div>
+    <div id="host-actions"><button id="connect-host" type="button">連線</button><button id="check-selected-host" type="button">立即檢查</button><button id="setup-docker" type="button" disabled>自動配置 Docker 環境</button></div>
+    <div id="docker-setup-sessions" aria-live="polite"></div>
     <div id="terminal-workspace"><h3>SSH 互動終端機</h3><p id="terminal-status" role="status">尚未開啟終端機</p><div id="shell-sessions"></div></div>
      <details id="advanced-management"><summary>進階管理</summary>
        <div id="advanced-host-actions">
@@ -527,13 +530,38 @@ const page = `<!doctype html>
      <h3>本機管理金鑰</h3><ul id="managed-keys"></ul>
    </details>
 </section>
-<section id="guide-panel" role="tabpanel" aria-labelledby="guide-tab" tabindex="-1" hidden>
-<h2>建立指南</h2>
-<div id="connection-guide">
-<p>依序準備連線資料、登入金鑰及遠端授權，再主動檢查 SSH 連線。</p>
-<div id="connection-guide-app"></div>
-</div>
-</section>
+ <section id="guide-panel" role="tabpanel" aria-labelledby="guide-tab" tabindex="-1" hidden>
+ <h2>建立指南</h2>
+ <div id="connection-guide">
+ <p>依序準備連線資料、登入金鑰及遠端授權，再主動檢查 SSH 連線。</p>
+ <div id="connection-guide-app"></div>
+ </div>
+ </section>
+ <section id="containers-panel" role="tabpanel" aria-labelledby="containers-tab" tabindex="-1" hidden>
+   <h2>容器管理</h2>
+   <p>只顯示 Agent System 管理的 Bot OS 與 Project Main Runtime。主機狀況使用 HTTP health check，不代表即時連線。</p>
+   <div class="managed-controls">
+     <button id="refresh-managed-runtimes" type="button">重新整理</button>
+     <label>容器類型
+       <select id="managed-kind-filter"><option value="">全部</option><option value="bot-os">Bot OS</option><option value="project-main">Project Main</option></select>
+     </label>
+     <label>Project <select id="managed-project-filter"><option value="">全部</option></select></label>
+     <label>Bot Group <select id="managed-group-filter"><option value="">全部</option></select></label>
+     <label>狀態 <select id="managed-status-filter"><option value="">全部</option></select></label>
+   </div>
+   <p id="managed-runtimes-loading" role="status" hidden>正在檢查受管 Runtime 與主機狀況…</p>
+   <p id="managed-runtimes-error" role="alert"></p>
+   <section aria-labelledby="managed-hosts-heading">
+     <h3 id="managed-hosts-heading">受管主機 Health Check</h3>
+     <ul id="managed-hosts" class="managed-host-list" aria-label="受管主機狀況"></ul>
+     <p id="managed-hosts-empty" hidden>尚無已登錄的受管主機。</p>
+   </section>
+   <section aria-labelledby="managed-runtime-heading">
+     <h3 id="managed-runtime-heading">受管 Runtime</h3>
+     <ul id="managed-runtimes" class="managed-runtime-list" aria-label="受管 Runtime"></ul>
+     <p id="managed-runtimes-empty" hidden>沒有符合篩選條件的 Runtime。</p>
+   </section>
+ </section>
 <dialog id="unlock-dialog">
   <form id="unlock-form">
     <label>登入金鑰密語 <input id="passphrase" type="password" autocomplete="current-password"></label>
@@ -569,6 +597,7 @@ const page = `<!doctype html>
 <script src="__SSHDECK_BASE_PATH__/assets/xterm.js"></script>
 <script src="__SSHDECK_BASE_PATH__/assets/addon-fit.js"></script>
 <script src="__SSHDECK_BASE_PATH__/assets/workspace.js"></script>
+<script src="__SSHDECK_BASE_PATH__/assets/managed-runtimes.js"></script>
 <script>
 const sshdeckConfig = window.sshdeckConfig;
 const basePath = sshdeckConfig.basePath;
@@ -586,7 +615,9 @@ window.fetch = (input, options) => {
 const selectedHostActions = document.querySelector('#selected-host-actions');
 const managedKeys = document.querySelector('#managed-keys');
 const shellSessions = document.querySelector('#shell-sessions');
+const dockerSetupSessions = document.querySelector('#docker-setup-sessions');
 const error = document.querySelector('#error');
+const dockerSetupRuns = new Set();
 const unlockDialog = document.querySelector('#unlock-dialog');
 const unlockForm = document.querySelector('#unlock-form');
 const passphraseInput = document.querySelector('#passphrase');
@@ -955,6 +986,7 @@ async function refresh() {
 
     const check = document.createElement('button');
     check.textContent = sshdeckConfig.mode === 'service' ? '檢查 SSH' : '檢查 SSH 與 Docker';
+    check.disabled = dockerSetupRuns.has(host.alias);
     check.onclick = async () => {
       error.textContent = '';
       try { await window.sshdeck.services.checkHost(host); await refresh(); }
@@ -963,6 +995,7 @@ async function refresh() {
 
     const edit = document.createElement('button');
     edit.textContent = '編輯';
+    edit.disabled = dockerSetupRuns.has(host.alias);
     edit.onclick = async () => {
       const hostname = prompt('主機名稱', host.hostname);
       if (hostname === null) return;
@@ -984,13 +1017,14 @@ async function refresh() {
 
     const remove = document.createElement('button');
     remove.textContent = '刪除';
+    remove.disabled = dockerSetupRuns.has(host.alias);
     remove.onclick = async () => {
       try { await send('/api/hosts/' + encodeURIComponent(host.alias), 'DELETE'); await refresh(); }
       catch (reason) { error.textContent = reason.message; }
     };
     const publicKey = document.createElement('button');
     publicKey.textContent = '檢視公鑰';
-    publicKey.disabled = !host.keyPath;
+    publicKey.disabled = !host.keyPath || dockerSetupRuns.has(host.alias);
     publicKey.onclick = async () => {
       try {
         const result = await send('/api/hosts/' + encodeURIComponent(host.alias) + '/key/public');
@@ -1000,7 +1034,7 @@ async function refresh() {
 
     const guide = document.createElement('button');
     guide.textContent = '授權／撤銷指南';
-    guide.disabled = !host.keyPath;
+    guide.disabled = !host.keyPath || dockerSetupRuns.has(host.alias);
     guide.onclick = async () => {
       try {
         const result = await send('/api/hosts/' + encodeURIComponent(host.alias) + '/guide');
@@ -1010,6 +1044,7 @@ async function refresh() {
 
     const keyAction = document.createElement('button');
     keyAction.textContent = host.keyPath ? (host.keyManaged ? '刪除本機金鑰' : '解除既有金鑰關聯') : '建立登入金鑰';
+    keyAction.disabled = dockerSetupRuns.has(host.alias);
     keyAction.onclick = async () => {
       error.textContent = '';
       try {
@@ -1039,7 +1074,7 @@ async function refresh() {
     item.append(check, edit, remove, publicKey, guide, keyAction);
     const importKey = document.createElement('button');
     importKey.textContent = '匯入登入金鑰';
-    importKey.disabled = Boolean(host.keyPath);
+    importKey.disabled = Boolean(host.keyPath) || dockerSetupRuns.has(host.alias);
     importKey.onclick = async () => {
       error.textContent = '';
       const input = await askPrivateKeyFile();
@@ -1059,6 +1094,7 @@ async function refresh() {
     if (host.keyPath && host.keyManaged) {
       const unlinkManaged = document.createElement('button');
       unlinkManaged.textContent = '解除此主機關聯';
+      unlinkManaged.disabled = dockerSetupRuns.has(host.alias);
       unlinkManaged.onclick = async () => {
         if (!confirm('只解除主機關聯；sshdeck 管理的本機金鑰會保留在金鑰清單，遠端授權不變。')) return;
         try {
@@ -1108,27 +1144,34 @@ async function refresh() {
   }
 }
 
-async function runRemoteCommand(host, command, controller, output, expectedFingerprint) {
-  let response = await fetch('/api/exec', {
+async function runRemoteCommand(host, command, controller, output, expectedFingerprint, operation = 'exec') {
+  const isDockerSetup = operation === 'docker-setup';
+  const route = isDockerSetup
+    ? '/api/hosts/' + encodeURIComponent(host.alias) + '/docker-setup'
+    : '/api/exec';
+  const body = isDockerSetup
+    ? (expectedFingerprint ? { expectedFingerprint } : {})
+    : { alias: host.alias, command, ...(expectedFingerprint ? { expectedFingerprint } : {}) };
+  let response = await fetch(route, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ alias: host.alias, command, ...(expectedFingerprint ? { expectedFingerprint } : {}) }),
+    body: JSON.stringify(body),
     signal: controller.signal,
   });
   if (response.status === 428) {
     if (!await unlock(host)) throw Error('已取消金鑰解鎖');
-    return runRemoteCommand(host, command, controller, output, expectedFingerprint);
+    return runRemoteCommand(host, command, controller, output, expectedFingerprint, operation);
   }
   if (response.status === 423 && sshdeckConfig.mode === 'service') {
     if (!await unlock(host)) throw Error('已取消服務解鎖');
-    return runRemoteCommand(host, command, controller, output, expectedFingerprint);
+    return runRemoteCommand(host, command, controller, output, expectedFingerprint, operation);
   }
   if (response.status === 409) {
     const challenge = await response.json();
     if (['HOST_TRUST_REQUIRED', 'HOST_KEY_CHANGED'].includes(challenge.code)) {
       const previous = challenge.previousFingerprint ? '（原信任 ' + challenge.previousFingerprint + '）' : '';
       if (!confirm('SSH 主機指紋：' + challenge.fingerprint + previous + '。你已從可信管道核對此指紋嗎？')) throw Error('已拒絕主機指紋；未執行命令');
-      return runRemoteCommand(host, command, controller, output, challenge.fingerprint);
+      return runRemoteCommand(host, command, controller, output, challenge.fingerprint, operation);
     }
     throw Error(challenge.error || '遠端命令失敗');
   }
@@ -1137,6 +1180,7 @@ async function runRemoteCommand(host, command, controller, output, expectedFinge
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let pending = '';
+  let exitCode;
   while (true) {
     const { value, done } = await reader.read();
     if (done) break;
@@ -1147,11 +1191,85 @@ async function runRemoteCommand(host, command, controller, output, expectedFinge
       if (!line) continue;
       const event = JSON.parse(line);
       if (event.type === 'stdout' || event.type === 'stderr') output.textContent += event.data;
-      else if (event.type === 'exit') output.textContent += '\\n結束狀態：' + event.code;
+      else if (event.type === 'exit') { exitCode = event.code; output.textContent += '\\n結束狀態：' + event.code; }
       else if (event.type === 'error') throw Error(event.error || '遠端命令失敗');
     }
   }
+  return exitCode;
 }
+
+async function configureDocker(host, button) {
+  const target = host.alias + '（' + host.username + '@' + host.hostname + ':' + host.port + '）';
+  const confirmed = confirm(
+    '將在遠端主機 ' + target + ' 自動配置 Docker。\\n\\n'
+    + '只支援 Ubuntu 24.04／26.04 與 systemd；缺少 Docker 時會使用 apt 安裝 Ubuntu docker.io 套件，並啟用／啟動 Docker。'
+    + '需要 root 或可用的非互動 sudo。\\n'
+    + '不會將登入帳號加入 docker 群組，不會改寫 Docker daemon 設定，也不會更動既有容器、映像、volume 或資料。\\n\\n'
+    + '確認只對上述主機執行？',
+  );
+  if (!confirmed) return;
+
+  dockerSetupRuns.add(host.alias);
+  button.disabled = true;
+  const section = document.createElement('section');
+  section.className = 'docker-setup-session';
+  section.dataset.alias = host.alias;
+  const heading = document.createElement('h4');
+  heading.textContent = 'Docker 配置：' + target;
+  const status = document.createElement('p');
+  status.setAttribute('role', 'status');
+  status.textContent = '正在透過 SSH 檢查並配置 Docker…';
+  const output = document.createElement('pre');
+  output.setAttribute('role', 'log');
+  output.setAttribute('aria-label', 'Docker 配置輸出：' + target);
+  const cancel = document.createElement('button');
+  cancel.type = 'button';
+  cancel.textContent = '中斷 SSH 工作階段';
+  const controller = new AbortController();
+  cancel.onclick = () => {
+    status.textContent = '已中斷本機 SSH 工作階段；遠端已開始的套件管理程序不保證停止，且不會自動重送。';
+    cancel.disabled = true;
+    controller.abort();
+  };
+  section.append(heading, status, cancel, output);
+  dockerSetupSessions.prepend(section);
+
+  try {
+    const exitCode = await runRemoteCommand(host, '', controller, output, undefined, 'docker-setup');
+    cancel.disabled = true;
+    if (exitCode === 0) {
+      status.textContent = 'Docker 已配置，且目前 SSH 登入帳號可使用 Docker。';
+      try {
+        await window.sshdeck.services.checkHost(host);
+      } catch (reason) {
+        status.textContent += ' SSHDeck 後續主機檢查未完成：' + reason.message;
+      }
+    } else if (exitCode === 24) {
+      status.textContent = 'Docker 已安裝並啟動，但目前 SSH 登入帳號沒有 Docker daemon 權限；未自動加入 docker 群組。請依管理員指南明確處理後重新登入。';
+    } else {
+      status.textContent = 'Docker 自動配置未完成（遠端結束狀態 '
+        + (exitCode ?? '未知') + '）。請檢視輸出、修正後再明確重試。';
+    }
+  } catch (reason) {
+    status.textContent = reason.name === 'AbortError'
+      ? '本機 SSH 工作階段已中斷；遠端程序是否停止無法保證，且不會自動重送。'
+      : 'Docker 自動配置未完成：' + reason.message;
+  } finally {
+    cancel.disabled = true;
+    dockerSetupRuns.delete(host.alias);
+    const selectedHost = window.sshdeck.selectedHost;
+    if (button.isConnected) {
+      button.disabled = !selectedHost?.keyPath || dockerSetupRuns.has(selectedHost.alias);
+    }
+    try { await refresh(); }
+    catch (reason) { status.textContent += ' 主機清單重新整理失敗：' + reason.message; }
+  }
+}
+
+document.querySelector('#setup-docker').onclick = () => {
+  const host = window.sshdeck.selectedHost;
+  if (host) configureDocker(host, document.querySelector('#setup-docker'));
+};
 
 document.querySelector('#exec-form').onsubmit = async (event) => {
   event.preventDefault();
@@ -1183,7 +1301,12 @@ document.querySelector('#lock-keys').onclick = async () => {
   catch (reason) { error.textContent = reason.message; }
 };
 
-window.sshdeck.configure({ request, send, unlock, checkHost, checkSSH: (host, options = {}) => checkHost(host, { ...options, automatic: true }), startShell, refresh, showKeyInfo, askNewKeyPassphrase });
+window.sshdeck.configure({
+  request, send, unlock, checkHost,
+  checkSSH: (host, options = {}) => checkHost(host, { ...options, automatic: true }),
+  startShell, refresh, showKeyInfo, askNewKeyPassphrase,
+  dockerSetupPending: (alias) => dockerSetupRuns.has(alias),
+});
 if (sshdeckConfig.mode === 'service') {
   document.querySelector('#service-mode-note').hidden = false;
   document.querySelector('#connect-host').textContent = '開啟終端機';
@@ -1202,8 +1325,8 @@ refresh().catch((reason) => { error.textContent = reason.message; document.query
 </body>
 </html>`;
 
-function renderPage({ basePath = '', mode = 'standalone', returnTo = '/workspace' } = {}) {
-  const configuration = JSON.stringify({ basePath, mode })
+function renderPage({ basePath = '', mode = 'standalone', returnTo = '/workspace', agentSystemIntegration = false } = {}) {
+  const configuration = JSON.stringify({ basePath, mode, agentSystemIntegration })
     .replaceAll('<', '\\u003c')
     .replaceAll('>', '\\u003e')
     .replaceAll('&', '\\u0026')
@@ -1246,7 +1369,41 @@ async function handleServiceUiRequest(routePath, req, res, serviceConfig, send) 
     try { return await readJsonBody(req); }
     catch (error) { return send(error.status || 400, { error: error.message }); }
   };
-  const aliasRoute = /^\/api\/hosts\/([^/]+)(?:\/(check|ssh-check|key(?:\/(?:create|import|link|unlink|delete))?|guide|key\/public))?$/.exec(routePath);
+  const streamServiceExec = async (remoteAlias, command, expectedFingerprint) => {
+    const controller = new AbortController();
+    const abort = () => controller.abort();
+    req.once('aborted', abort);
+    res.once('close', () => { if (!res.writableEnded) abort(); });
+    try {
+      const response = await serviceRequest(`/v1/hosts/${encodeURIComponent(remoteAlias)}/exec`, 'POST', {
+        command,
+        ...(typeof expectedFingerprint === 'string' ? { expectedFingerprint } : {}),
+      }, controller.signal);
+      if (!response.ok) return send(response.status, await readPayload(response));
+      res.writeHead(response.status, {
+        'content-type': response.headers.get('content-type') || 'application/x-ndjson; charset=utf-8',
+        'cache-control': 'no-store',
+        'x-content-type-options': 'nosniff',
+        'x-accel-buffering': 'no',
+      });
+      if (response.body) {
+        for await (const chunk of response.body) {
+          if (res.destroyed) break;
+          if (!res.write(Buffer.from(chunk))) await new Promise((resolve) => res.once('drain', resolve));
+        }
+      }
+      if (!res.destroyed) res.end();
+    } catch (error) {
+      if (!res.destroyed && !res.headersSent) send(error.status || 502, {
+        code: error.code || 'SERVICE_DISCONNECTED',
+        error: error.message || 'SSHDeck service 連線中斷',
+      });
+      else if (!res.destroyed) res.destroy(error);
+    } finally {
+      req.off('aborted', abort);
+    }
+  };
+  const aliasRoute = /^\/api\/hosts\/([^/]+)(?:\/(check|ssh-check|docker-setup|key(?:\/(?:create|import|link|unlink|delete))?|guide|key\/public))?$/.exec(routePath);
   const alias = aliasRoute ? decodeURIComponent(aliasRoute[1]) : null;
   const action = aliasRoute?.[2] || '';
 
@@ -1292,36 +1449,7 @@ async function handleServiceUiRequest(routePath, req, res, serviceConfig, send) 
     if (typeof body.alias !== 'string' || !body.alias || typeof body.command !== 'string' || !body.command.trim()) {
       return send(400, { code: 'INVALID_COMMAND', error: '請提供主機別名與遠端命令' });
     }
-    const controller = new AbortController();
-    const abort = () => controller.abort();
-    req.once('aborted', abort);
-    res.once('close', () => { if (!res.writableEnded) abort(); });
-    try {
-      const response = await serviceRequest(`/v1/hosts/${encodeURIComponent(body.alias)}/exec`, 'POST', {
-        command: body.command,
-        ...(typeof body.expectedFingerprint === 'string' ? { expectedFingerprint: body.expectedFingerprint } : {}),
-      }, controller.signal);
-      if (!response.ok) return send(response.status, await readPayload(response));
-      res.writeHead(response.status, {
-        'content-type': response.headers.get('content-type') || 'application/x-ndjson; charset=utf-8',
-        'cache-control': 'no-store',
-        'x-content-type-options': 'nosniff',
-        'x-accel-buffering': 'no',
-      });
-      if (response.body) {
-        for await (const chunk of response.body) {
-          if (res.destroyed) break;
-          if (!res.write(Buffer.from(chunk))) await new Promise((resolve) => res.once('drain', resolve));
-        }
-      }
-      if (!res.destroyed) res.end();
-    } catch (error) {
-      if (!res.destroyed && !res.headersSent) send(error.status || 502, { code: error.code || 'SERVICE_DISCONNECTED', error: error.message || 'SSHDeck service 連線中斷' });
-      else if (!res.destroyed) res.destroy(error);
-    } finally {
-      req.off('aborted', abort);
-    }
-    return;
+    return streamServiceExec(body.alias, body.command, body.expectedFingerprint);
   }
 
   const keyRecordRoute = /^\/api\/keys\/([^/]+)\/(public|guide|delete)$/.exec(routePath);
@@ -1347,6 +1475,15 @@ async function handleServiceUiRequest(routePath, req, res, serviceConfig, send) 
 
   if (aliasRoute) {
     const encodedAlias = encodeURIComponent(alias);
+    if (action === 'docker-setup' && req.method === 'POST') {
+      const body = await requestJson();
+      if (!body || res.writableEnded) return;
+      if (Object.keys(body).some((key) => key !== 'expectedFingerprint')
+        || (body.expectedFingerprint !== undefined && typeof body.expectedFingerprint !== 'string')) {
+        return send(400, { code: 'INVALID_DOCKER_SETUP_REQUEST', error: 'Docker 配置要求只接受可選的主機指紋確認值' });
+      }
+      return streamServiceExec(alias, dockerSetupCommand(), body.expectedFingerprint);
+    }
     if (!action && req.method === 'PUT') {
       const body = await requestJson();
       if (!body || res.writableEnded) return;
@@ -1421,6 +1558,7 @@ function createServer({
   port,
   basePath = '',
   mode = 'standalone',
+  agentSystemIntegration = false,
   serviceConfig,
   allowedHosts = [],
   allowedOrigins = [],
@@ -1432,6 +1570,7 @@ function createServer({
     '/assets/xterm.css': [require.resolve('@xterm/xterm/css/xterm.css', { paths: [__dirname] }), 'text/css'],
     '/assets/addon-fit.js': [require.resolve('@xterm/addon-fit/lib/addon-fit.js', { paths: [__dirname] }), 'text/javascript'],
     '/assets/workspace.js': [path.join(__dirname, '..', 'public', 'workspace.js'), 'text/javascript'],
+    '/assets/managed-runtimes.js': [path.join(__dirname, '..', 'public', 'managed-runtimes.js'), 'text/javascript'],
     '/assets/workspace.css': [path.join(__dirname, '..', 'public', 'workspace.css'), 'text/css'],
     '/assets/terminal.js': [path.join(__dirname, '..', 'public', 'terminal.js'), 'text/javascript'],
     '/assets/connection-guide.js': [path.join(__dirname, '..', 'public', 'connection-guide.js'), 'text/javascript'],
@@ -1455,7 +1594,7 @@ function createServer({
     const routePath = basePath ? requestUrl.pathname.slice(basePath.length) || '/' : requestUrl.pathname;
     if (req.method === 'GET' && routePath === '/') {
       const returnTo = requestUrl.searchParams.get('returnTo') ?? requestUrl.searchParams.get('return');
-      return send(200, renderPage({ basePath, mode, returnTo }), 'text/html');
+      return send(200, renderPage({ basePath, mode, returnTo, agentSystemIntegration }), 'text/html');
     }
     const assetPath = routePath;
     if (req.method === 'GET' && assets[assetPath]) {
@@ -1513,9 +1652,10 @@ function createServer({
       res.writeHead(204, { 'cache-control': 'no-store' });
       return res.end();
     }
-    const match = routePath.match(/^\/api\/hosts\/([^/?]+)(?:\/(check|ssh-check))?$/);
+    const match = routePath.match(/^\/api\/hosts\/([^/?]+)(?:\/(check|ssh-check|docker-setup))?$/);
     const checking = Boolean(match && ['check', 'ssh-check'].includes(match[2]));
     const sshOnlyCheck = Boolean(match && match[2] === 'ssh-check');
+    const dockerSetup = Boolean(match && match[2] === 'docker-setup' && req.method === 'POST');
     const keyActionMatch = routePath.match(/^\/api\/hosts\/([^/?]+)\/key\/(delete|unlink)$/);
     const managedKeyDelete = Boolean(managedKeyRoute && managedKeyRoute[2] === 'delete' && req.method === 'POST');
     const keyPublicMatch = routePath.match(/^\/api\/hosts\/([^/?]+)\/key\/public$/);
@@ -1535,7 +1675,7 @@ function createServer({
       } catch (error) { return send(400, { error: error.message }); }
     }
     const keyOperation = Boolean(keyActionMatch && req.method === 'POST');
-    if (!unlockRequest && !executing && !keyCreate && !keyImport && !keyOperation && !managedKeyDelete && !(collection && req.method === 'POST') && !(checking && req.method === 'POST') && !(match && !checking && ['PUT', 'DELETE'].includes(req.method))) return send(404, { error: '找不到路徑' });
+    if (!unlockRequest && !executing && !dockerSetup && !keyCreate && !keyImport && !keyOperation && !managedKeyDelete && !(collection && req.method === 'POST') && !(checking && req.method === 'POST') && !(match && !checking && !dockerSetup && ['PUT', 'DELETE'].includes(req.method))) return send(404, { error: '找不到路徑' });
     let body = '';
     req.on('data', (chunk) => {
       body += chunk;
@@ -1548,11 +1688,20 @@ function createServer({
       try {
         const alias = match && decodeURIComponent(match[1]);
         const input = JSON.parse(body || '{}');
-        if (executing) {
-          const host = readHosts(dataFile).find((item) => item.alias === input.alias);
-          if (!host) return send(404, { error: `找不到主機：${input.alias || ''}` });
+        if (executing || dockerSetup) {
+          const remoteAlias = dockerSetup ? alias : input.alias;
+          const host = readHosts(dataFile).find((item) => item.alias === remoteAlias);
+          if (!host) return send(404, { error: `找不到主機：${remoteAlias || ''}` });
           const keyPath = ssh.keyPathFor(host);
           if (!unlockedKeys.has(keyPath)) return send(428, { error: '請先解鎖此主機的登入金鑰' });
+          if (dockerSetup && (Object.keys(input).some((key) => key !== 'expectedFingerprint')
+            || (input.expectedFingerprint !== undefined && typeof input.expectedFingerprint !== 'string'))) {
+            return send(400, { code: 'INVALID_DOCKER_SETUP_REQUEST', error: 'Docker 配置要求只接受可選的主機指紋確認值' });
+          }
+          const remoteCommand = dockerSetup ? dockerSetupCommand() : input.command;
+          if (typeof remoteCommand !== 'string' || !remoteCommand.trim()) {
+            return send(400, { code: 'INVALID_COMMAND', error: '遠端命令不可空白' });
+          }
           const abort = new AbortController();
           res.on('close', () => { if (!res.writableEnded) abort.abort(); });
           const stdoutDecoder = new StringDecoder('utf8');
@@ -1560,7 +1709,7 @@ function createServer({
           const writeOutput = (type, text) => { if (text && !res.destroyed) res.write(JSON.stringify({ type, data: text }) + '\n'); };
           let started = false;
           try {
-            const code = await ssh.exec(dataFile, host, unlockedKeys.get(keyPath), input.command, {
+            const code = await ssh.exec(dataFile, host, unlockedKeys.get(keyPath), remoteCommand, {
               signal: abort.signal,
               ...(typeof input.expectedFingerprint === 'string' ? { expectedFingerprint: input.expectedFingerprint } : {}),
               onStart: () => {
@@ -2147,6 +2296,7 @@ async function startUi({
     port,
     basePath: normalizedBasePath,
     mode,
+    agentSystemIntegration: env.SSHDECK_AGENT_SYSTEM_INTEGRATION === 'true',
     serviceConfig,
     allowedHosts: allowedHosts.map((value) => value.toLowerCase()),
     allowedOrigins,

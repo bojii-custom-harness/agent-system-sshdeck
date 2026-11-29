@@ -42,7 +42,7 @@ npm install -g https://github.com/bojii-custom-harness/agent-system-sshdeck/rele
 
 ### 版本與發行
 
-套件版本：`0.1.7`
+套件版本：`0.1.8`
 
 GitHub Actions 會在推送符合 `package.json` 版本的 `v*` tag 後，執行測試、打包及安裝驗證，成功後建立 GitHub Release 與公開下載附件；此套件不發布至 npm registry。
 
@@ -78,6 +78,10 @@ sshdeck ui --host 127.0.0.1 --port 18787
 ```
 
 Windows PowerShell 可逐項設定 `$env:SSHDECK_MODE`、`$env:SSHDECK_SERVICE_URL`、`$env:SSHDECK_UI_TOKEN` 及 `$env:SSHDECK_BASE_PATH` 後執行相同 `sshdeck ui` 指令。服務 API 的 `SSHDECK_SERVICE_TOKEN` 不可拿來替代 UI token。若確有反向代理部署需求，預設仍將 UI 綁定 loopback，並在 adapter 設定精確的 `SSHDECK_UI_ALLOWED_HOSTS` 與 `SSHDECK_UI_ALLOWED_ORIGINS`（以逗號分隔，兩者須同時設定且來源 host 必須相同）；只有在必須讓 adapter 直接接受非 loopback 連線時才設定 `--host`，仍須保留精確 allowlist。代理、HTTPS、登入保護與部署責任由部署端負責；不要把未受保護的介面公開至網路。只要私鑰透過瀏覽器上傳，就應使用受信任的 HTTPS 入口；不要以 tunnel 或公開網路傳送私鑰。
+
+### Agent System 容器管理介面
+
+SSHDeck 嵌入 Agent System 且明確啟用整合模式時，介面會提供「容器管理」頁，列出 Project Main Runtime 與 Agent Bot Runtime、各自狀態及受管主機的 SSH／Docker Health Check；可依類型、Project、Bot Group 與狀態篩選，並依後端授權操作啟動或停止 Runtime。一般顯示期間每 30 秒更新，Runtime 正在轉換時每 5 秒更新。此頁不設定容器數量上限；實際可操作項目依 Agent System 後端回報為準。Standalone SSHDeck 不顯示此頁，也不會自行建立或配置 Agent System 容器。
 
 ## 主機設定與 SSH 檢查
 
@@ -115,7 +119,11 @@ sshdeck host delete dev
 
 `sshdeck host check dev` 先檢查 SSH 登入，再以同一個遠端登入帳號執行 `docker info` 檢查 Docker CLI／daemon 實際可用性，分別呈現 SSH 與 Docker 結果。若 SSH 失敗，Docker 會標示為未執行；權限不足、Docker CLI 缺少或 daemon 無法使用會提供診斷。檢查不使用 sudo、不更改群組，也不建立／刪除容器。
 
-`sshdeck guide dev` 的 Docker 段落說明：Docker 必須由管理員事先安裝；只有管理員確認後才手動執行 `sudo usermod -aG docker <登入帳號>`，再讓該帳號完整登出並重新登入，之後重新執行 `host check`。Docker 群組具有主機高權限影響，近似 root 權限，並非每位登入者只管理自己的容器；sshdeck 不會自動授權或提供使用者間容器隔離。容器建立／啟動／查看請透過 `sshdeck exec` 使用一般遠端 Docker 命令。
+在 SSHDeck UI 選定有登入金鑰的主機後，可按「自動配置 Docker 環境」。使用者確認精確目標後，SSHDeck 只支援 Ubuntu 24.04／26.04 與 systemd：缺少 Docker 時使用 Ubuntu `docker.io` 套件安裝，並啟用／啟動 Docker systemd service。此操作需要 root 或已配置的非互動 `sudo -n`；不支援的系統、缺少權限或安裝失敗時會顯示遠端輸出與非零結果。Docker 已可用時，操作會冪等結束、不重複安裝。
+
+自動配置不會將登入帳號加入 `docker` 群組（該群組近似 root 權限），也不會改寫 Docker daemon 設定或刪改既有容器、映像、volume、網路與資料。若 Docker 已安裝並啟動，但目前登入帳號沒有 daemon 權限，介面會顯示部分完成；請依下方管理員指南自行評估授權。中斷 SSH 只會關閉本機工作階段，不保證已開始的遠端 apt／systemd 程序停止；SSHDeck 不會自動重送命令。
+
+`sshdeck guide dev` 的 Docker 段落說明：Docker 可由管理員預先安裝，或在支援的 Ubuntu 主機使用上方的自動配置操作；只有管理員確認後才手動執行 `sudo usermod -aG docker <登入帳號>`，再讓該帳號完整登出並重新登入，之後重新執行 `host check`。Docker 群組具有主機高權限影響，近似 root 權限，並非每位帳號只管理自己的容器；sshdeck 不會自動授權或提供使用者間容器隔離。容器建立／啟動／查看請透過 `sshdeck exec` 使用一般遠端 Docker 命令。
 
 CLI 在需要時會以隱藏輸入方式詢問私鑰密語。密語不寫入設定檔、命令參數或日誌。瀏覽器介面使用密碼欄位輸入密語，僅在本機服務記憶體中保留，服務停止或按下「鎖定已解鎖金鑰」後清除。
 
@@ -149,6 +157,6 @@ cp -a "${XDG_DATA_HOME:-$HOME/.local/share}/sshdeck" "$HOME/sshdeck-backup"
 
 standalone Web 服務與終端機 WebSocket 僅綁定 loopback，並檢查 Host／Origin。service mode 的非 loopback 部署必須依 service API 文件設定隔離網路、TLS ingress 及精確 UI adapter allowlist；不要將未受保護的介面直接公開。SSH 連線使用端點範圍 host key trust；無可信管道可比對指紋時，應拒絕首次連線並先向主機管理者確認。密語不持久保存，service 重啟後須重新解鎖。
 
-`host check` 分開顯示 SSH 與 Docker。SSH 失敗時 Docker 標示未執行；Docker 權限不足時，先依 `sshdeck guide <別名>` 的管理員指南授權，再完整登出／重新登入遠端帳號並重新檢查。Docker 群組是主機高權限，不是容器層級隔離；不要把不受信任的帳號加入。診斷保留 Docker CLI／daemon 的錯誤資訊，sshdeck 不會自動 sudo 或修復群組。
+`host check` 分開顯示 SSH 與 Docker。SSH 失敗時 Docker 標示未執行；Docker 權限不足時，先依 `sshdeck guide <別名>` 的管理員指南授權，再完整登出／重新登入遠端帳號並重新檢查。Docker 群組是主機高權限，不是容器層級隔離；不要把不受信任的帳號加入。一般能力檢查不會 sudo 或修復群組；只有使用者明確確認「自動配置 Docker 環境」後，安裝流程才會以 `sudo -n` 安裝 Ubuntu 套件及啟動 Docker service。
 
 本輪實際驗證平台為 Windows 10 Home（OS build 26200）／Node.js 24 與 Linux Debian 12／Node.js 22，連接隔離 Linux OpenSSH／Docker 測試主機；macOS 相容性路徑保留，但依使用者決定未實測。請以各 ticket 的 Verification notes 為準，不將 macOS 標示為已驗證。

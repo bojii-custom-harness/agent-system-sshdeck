@@ -14,16 +14,23 @@
   const emit = (type, detail) => events.dispatchEvent(new CustomEvent(type, { detail }));
   const selectedHost = () => hostList.find((host) => host.alias === selectedAlias) || null;
   const reportError = (reason) => { query('#error').textContent = reason.message; };
+  const pages = () => ['hosts', 'guide', 'containers'].filter((name) => {
+    const tab = query('#' + name + '-tab');
+    return tab && !tab.hidden;
+  });
 
   function showPage(page, { focus = false } = {}) {
-    if (!['hosts', 'guide'].includes(page)) return;
+    if (!pages().includes(page)) return;
     currentPage = page;
-    for (const name of ['hosts', 'guide']) {
+    for (const name of ['hosts', 'guide', 'containers']) {
       const active = name === page;
       const tab = query('#' + name + '-tab');
-      tab.setAttribute('aria-selected', String(active));
-      tab.tabIndex = active ? 0 : -1;
-      query('#' + name + '-panel').hidden = !active;
+      const panel = query('#' + name + '-panel');
+      if (tab) {
+        tab.setAttribute('aria-selected', String(active));
+        tab.tabIndex = active ? 0 : -1;
+      }
+      if (panel) panel.hidden = !active;
     }
     query('.sidebar').classList.remove('navigation-open');
     query('#navigation-toggle').setAttribute('aria-expanded', 'false');
@@ -43,6 +50,10 @@
     query('#target-username').textContent = host?.username || '';
     query('#connect-host').disabled = !host;
     query('#check-selected-host').disabled = !host;
+    const dockerSetup = query('#setup-docker');
+    if (dockerSetup) {
+      dockerSetup.disabled = !host?.keyPath || Boolean(services.dockerSetupPending?.(host.alias));
+    }
     for (const item of query('#hosts').children) {
       const active = item.dataset.alias === host?.alias;
       item.classList.toggle('selected', active);
@@ -155,11 +166,20 @@
     emit, showPage, selectHost, setHosts, renderHosts, renderHostStatus, reportError,
   };
 
-  for (const name of ['hosts', 'guide']) query('#' + name + '-tab').onclick = () => showPage(name);
+  for (const name of ['hosts', 'guide', 'containers']) {
+    const tab = query('#' + name + '-tab');
+    if (tab) tab.onclick = () => showPage(name);
+  }
   query('[role="tablist"]').onkeydown = (event) => {
     if (!['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+    const availablePages = pages();
+    if (availablePages.length < 2) return;
     event.preventDefault();
-    const page = event.key === 'Home' ? 'hosts' : event.key === 'End' ? 'guide' : currentPage === 'hosts' ? 'guide' : 'hosts';
+    const currentIndex = Math.max(0, availablePages.indexOf(currentPage));
+    const nextIndex = event.key === 'Home' ? 0
+      : event.key === 'End' ? availablePages.length - 1
+        : (currentIndex + (['ArrowDown', 'ArrowRight'].includes(event.key) ? 1 : -1) + availablePages.length) % availablePages.length;
+    const page = availablePages[nextIndex];
     showPage(page, { focus: true });
   };
   for (const button of document.querySelectorAll('[data-page]')) button.onclick = () => {

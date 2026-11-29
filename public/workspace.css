@@ -34,6 +34,17 @@ p, li, dd, h3, label { overflow-wrap: anywhere; }
 .host-status[data-state="success"]::before { color: #16803c; }
 .host-status[data-state="failure"]::before { color: #b42318; }
 .host-status[data-state="pending"]::before { color: #64748b; }
+.managed-controls { display: flex; flex-wrap: wrap; align-items: end; gap: .7rem; margin: 1rem 0; }
+.managed-host-list, .managed-runtime-list { display: grid; gap: .7rem; list-style: none; padding: 0; }
+.managed-host-list > li, .managed-runtime-list > li { background: white; border: 1px solid #bcc9d8; border-radius: .6rem; padding: .8rem; }
+.managed-host-list h4, .managed-runtime-list h4 { margin: 0 0 .4rem; }
+.managed-host-list p, .managed-runtime-list p { margin: .25rem 0; }
+.managed-host-status::before, .managed-runtime-status::before { content: "● "; color: #64748b; }
+.managed-host-status[data-state="ready"]::before, .managed-runtime-status[data-state="running"]::before { color: #16803c; }
+.managed-host-status[data-state="unavailable"]::before, .managed-runtime-status[data-state="unavailable"]::before { color: #b42318; }
+.managed-runtime-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .6rem; }
+.docker-setup-session { background: white; border: 1px solid #bcc9d8; border-radius: .6rem; margin-top: .8rem; padding: .8rem; }
+.docker-setup-session pre { max-height: 18rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 #host-workspace, #connection-guide { background: white; border: 1px solid #bcc9d8; border-radius: .6rem; padding: 1rem; margin: 1rem 0; }
 .target-info { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .3rem 1rem; }
 .target-info dt { font-weight: 600; }
