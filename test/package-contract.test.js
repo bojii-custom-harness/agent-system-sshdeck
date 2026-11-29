@@ -143,8 +143,11 @@ test('candidate-eol: fresh core.autocrlf=true checkout reproduces tracked source
   assert.equal(candidateRun.status, 0, 'fresh clean checkout 的 candidate:source 必須成功');
 
   const generated = JSON.parse(fs.readFileSync(path.join(output, 'candidate-manifest.json'), 'utf8'));
-  const tracked = JSON.parse(fs.readFileSync(path.join(checkout, 'candidate/ticket-03-candidate.json'), 'utf8'));
   const packageManifest = JSON.parse(fs.readFileSync(path.join(checkout, 'package.json'), 'utf8'));
+  const tracked = JSON.parse(fs.readFileSync(
+    path.join(checkout, `candidate/v${packageManifest.version}-candidate.json`),
+    'utf8',
+  ));
   const matches = {
     candidateUsesCheckoutCommit: generated.sourceCommit === checkoutCommit,
     checkoutIsClean: runGit(checkout, ['status', '--porcelain']).trim() === '',
