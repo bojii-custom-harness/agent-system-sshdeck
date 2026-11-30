@@ -43,6 +43,16 @@ p, li, dd, h3, label { overflow-wrap: anywhere; }
 .managed-host-status[data-state="ready"]::before, .managed-runtime-status[data-state="running"]::before { color: #16803c; }
 .managed-host-status[data-state="unavailable"]::before, .managed-runtime-status[data-state="unavailable"]::before { color: #b42318; }
 .managed-runtime-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .6rem; }
+.managed-quick-tunnel { border-top: 1px solid #d5deea; margin-top: .9rem; padding-top: .7rem; }
+.managed-quick-tunnel h5 { margin: 0 0 .35rem; font-size: 1rem; }
+.managed-quick-tunnel-status { margin: .25rem 0; }
+.managed-quick-tunnel-status::before { content: "● "; color: #64748b; }
+.managed-quick-tunnel-status[data-state="connected"]::before { color: #16803c; }
+.managed-quick-tunnel-status[data-state="unavailable"]::before { color: #b42318; }
+.managed-quick-tunnel > a { display: inline-block; max-width: 100%; overflow-wrap: anywhere; }
+.managed-quick-tunnel-controls { display: flex; flex-wrap: wrap; align-items: end; gap: .5rem; margin-top: .5rem; }
+.managed-quick-tunnel-controls input { width: 8rem; }
+.managed-quick-tunnel-note { color: #485d73; font-size: .9rem; max-width: 75ch; }
 .docker-setup-session { background: white; border: 1px solid #bcc9d8; border-radius: .6rem; margin-top: .8rem; padding: .8rem; }
 .docker-setup-session pre { max-height: 18rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 #host-workspace, #connection-guide { background: white; border: 1px solid #bcc9d8; border-radius: .6rem; padding: 1rem; margin: 1rem 0; }

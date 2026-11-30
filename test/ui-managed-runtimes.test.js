@@ -35,7 +35,7 @@ test('standalone SSHDeck 不顯示 Agent System 容器管理入口', async () =>
   }
 });
 
-test('Agent System 內嵌 SSHDeck 顯示安全的 Runtime 清單與 Health Check', {
+test('SSHDeck 整合模式顯示 Runtime Health Check 與 Project 專屬 Quick Tunnel', {
   skip: browserModule ? false : '需安裝 Playwright 才能執行瀏覽器驗收。',
 }, async () => {
   const { chromium } = require(browserModule);
@@ -51,6 +51,11 @@ test('Agent System 內嵌 SSHDeck 顯示安全的 Runtime 清單與 Health Check
   let botStatus = 'standby';
   let projectStatus = 'running';
   let healthFails = false;
+  const quickTunnelStatuses = new Map([
+    ['demo', { port: 8080, connector: 'stopped', url: null }],
+    ['other', { port: 8080, connector: 'connected', url: 'https://other-example.trycloudflare.com' }],
+  ]);
+  const quickTunnelConfigurations = [];
   let browser;
   let context;
   let page;
@@ -96,6 +101,14 @@ test('Agent System 內嵌 SSHDeck 顯示安全的 Runtime 清單與 Health Check
             updatedAt: new Date().toISOString(), errorCode: null,
             canStart: projectStatus === 'stopped', canStop: projectStatus === 'running',
           },
+          {
+            kind: 'project-main', id: '55555555-5555-4555-8555-555555555555',
+            projectName: 'other', displayName: 'Other Project Runtime',
+            profileID: null, profileName: null, groupID: null, groupName: null,
+            status: 'running', hostAlias: 'ubuntu-a', checkedAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(), errorCode: null,
+            canStart: false, canStop: true,
+          },
         ],
       }),
     }));
@@ -112,7 +125,26 @@ test('Agent System 內嵌 SSHDeck 顯示安全的 Runtime 清單與 Health Check
     });
     await page.route('**/bff/project-runtimes/demo/stop', async (route) => {
       projectStatus = 'stopped';
+      quickTunnelStatuses.set('demo', { port: 9000, connector: 'stopped', url: null });
       await route.fulfill({ status: 202, contentType: 'application/json', body: '{"project":"demo","phase":"stopping"}' });
+    });
+    await page.route('**/bff/project-runtimes/*/cloudflare-quick-tunnel', async (route) => {
+      const request = route.request();
+      const url = new URL(request.url());
+      const project = decodeURIComponent(url.pathname.split('/').at(-2));
+      if (request.method() === 'PUT') {
+        const body = request.postDataJSON();
+        quickTunnelConfigurations.push({ project, port: body.port });
+        const status = { port: body.port, connector: 'connected', url: `https://${project}-example.trycloudflare.com` };
+        quickTunnelStatuses.set(project, status);
+        await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(status) });
+        return;
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(quickTunnelStatuses.get(project) || { port: 8080, connector: 'stopped', url: null }),
+      });
     });
 
     await page.goto(server.url);
@@ -131,9 +163,20 @@ test('Agent System 內嵌 SSHDeck 顯示安全的 Runtime 清單與 Health Check
     await botRow.getByText('準備／啟動中').waitFor();
     assert.ok((await page.evaluate(() => window.__managedTimeouts)).includes(5000), 'Runtime 操作進行時加快輪詢');
 
-    const projectRow = page.locator('#managed-runtimes > li').filter({ hasText: 'Project Main Runtime' });
+    const projectRow = page.locator('#managed-runtimes > li').filter({ hasText: 'Project：demo' });
+    const demoTunnel = projectRow.locator('.managed-quick-tunnel');
+    await demoTunnel.getByText('狀態：已停止').waitFor();
+    await demoTunnel.getByLabel('Project API Port').fill('9000');
+    await demoTunnel.getByRole('button', { name: '套用連接埠並啟動' }).click();
+    await demoTunnel.getByText('狀態：已連線').waitFor();
+    assert.equal(await demoTunnel.locator('a').getAttribute('href'), 'https://demo-example.trycloudflare.com');
+    assert.deepEqual(quickTunnelConfigurations, [{ project: 'demo', port: 9000 }], '設定只會送至選取 Project 的 tunnel');
+    const otherProjectRow = page.locator('#managed-runtimes > li').filter({ hasText: 'Other Project Runtime' });
+    assert.equal(await otherProjectRow.locator('.managed-quick-tunnel a').getAttribute('href'), 'https://other-example.trycloudflare.com');
+    assert.doesNotMatch(await otherProjectRow.locator('.managed-quick-tunnel').textContent(), /demo-example/);
+
     await projectRow.getByRole('button', { name: '停止' }).click();
-    await projectRow.getByText('已停止').waitFor();
+    await projectRow.locator('.managed-runtime-status').getByText('已停止').waitFor();
 
     healthFails = true;
     await page.getByRole('button', { name: '重新整理' }).click();

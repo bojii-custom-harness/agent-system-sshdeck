@@ -42,7 +42,7 @@ npm install -g https://github.com/bojii-custom-harness/agent-system-sshdeck/rele
 
 ### 版本與發行
 
-套件版本：`0.1.8`
+套件版本：`0.1.9`
 
 GitHub Actions 會在推送符合 `package.json` 版本的 `v*` tag 後，執行測試、打包及安裝驗證，成功後建立 GitHub Release 與公開下載附件；此套件不發布至 npm registry。
 
@@ -79,9 +79,9 @@ sshdeck ui --host 127.0.0.1 --port 18787
 
 Windows PowerShell 可逐項設定 `$env:SSHDECK_MODE`、`$env:SSHDECK_SERVICE_URL`、`$env:SSHDECK_UI_TOKEN` 及 `$env:SSHDECK_BASE_PATH` 後執行相同 `sshdeck ui` 指令。服務 API 的 `SSHDECK_SERVICE_TOKEN` 不可拿來替代 UI token。若確有反向代理部署需求，預設仍將 UI 綁定 loopback，並在 adapter 設定精確的 `SSHDECK_UI_ALLOWED_HOSTS` 與 `SSHDECK_UI_ALLOWED_ORIGINS`（以逗號分隔，兩者須同時設定且來源 host 必須相同）；只有在必須讓 adapter 直接接受非 loopback 連線時才設定 `--host`，仍須保留精確 allowlist。代理、HTTPS、登入保護與部署責任由部署端負責；不要把未受保護的介面公開至網路。只要私鑰透過瀏覽器上傳，就應使用受信任的 HTTPS 入口；不要以 tunnel 或公開網路傳送私鑰。
 
-### Agent System 容器管理介面
+### SSHDeck 整合模式 Runtime 管理
 
-SSHDeck 嵌入 Agent System 且明確啟用整合模式時，介面會提供「容器管理」頁，列出 Project Main Runtime 與 Agent Bot Runtime、各自狀態及受管主機的 SSH／Docker Health Check；可依類型、Project、Bot Group 與狀態篩選，並依後端授權操作啟動或停止 Runtime。一般顯示期間每 30 秒更新，Runtime 正在轉換時每 5 秒更新。此頁不設定容器數量上限；實際可操作項目依 Agent System 後端回報為準。Standalone SSHDeck 不顯示此頁，也不會自行建立或配置 Agent System 容器。
+SSHDeck 以整合模式嵌入 Agent System 時，會提供「容器管理」頁，列出 Project Main Runtime 與 Agent Bot Runtime、各自狀態及受管主機的 SSH／Docker Health Check；可依類型、Project、Bot Group 與狀態篩選，並依後端授權操作啟動或停止 Runtime。Project Main Runtime 另有各 Project 專屬的 Cloudflare Quick Tunnel：初始化時準備免帳號的 `cloudflared` sidecar，預設代理 Project API 的 `8080` port，可在該 Project 卡片調整 port 並查看動態網址；Runtime 停止時 tunnel 一併停止。網址是無 Cloudflare Access 保護的臨時公開入口，應用必須自行驗證請求。一般顯示期間每 30 秒更新，Runtime 或 tunnel 正在轉換時每 5 秒更新。Standalone SSHDeck 不顯示此頁，也不會自行建立或配置 Agent System 容器。
 
 ## 主機設定與 SSH 檢查
 

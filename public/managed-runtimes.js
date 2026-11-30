@@ -1,4 +1,4 @@
-/* Agent System 內嵌管理頁；standalone SSHDeck 不顯示此功能。 */
+/* SSHDeck 整合模式 Runtime 管理頁；standalone SSHDeck 不顯示此功能。 */
 (() => {
   'use strict';
   const config = window.sshdeckConfig || {};
@@ -32,6 +32,11 @@
   let requestNumber = 0;
   let pollTimer;
   const pending = new Set();
+  const quickTunnelStatuses = new Map();
+  const quickTunnelErrors = new Map();
+  const quickTunnelPending = new Set();
+  const quickTunnelGenerations = new Map();
+  const defaultQuickTunnelPort = 8080;
 
   tab.hidden = false;
 
@@ -128,6 +133,82 @@
     return inventoryFailed ? 'unknown' : (statusLabels[runtime.status] ? runtime.status : 'unknown');
   }
 
+  function quickTunnelStatusLabel(status) {
+    return ({
+      stopped: '已停止',
+      starting: '連線建立中',
+      connected: '已連線',
+      unavailable: '狀態無法確認',
+    })[status] || '狀態無法確認';
+  }
+
+  function isQuickTunnelUrl(value) {
+    try {
+      const url = new URL(value);
+      return url.protocol === 'https:' && /^[a-z0-9-]+\.trycloudflare\.com$/i.test(url.hostname)
+        && !url.port && (url.pathname === '/' || !url.pathname)
+        && !url.username && !url.password && !url.search && !url.hash;
+    } catch { return false; }
+  }
+
+  function renderQuickTunnel(runtime) {
+    const project = runtime.projectName;
+    const state = quickTunnelStatuses.get(project);
+    const failure = quickTunnelErrors.get(project);
+    const section = document.createElement('section');
+    section.className = 'managed-quick-tunnel';
+    section.setAttribute('aria-label', `${project} Cloudflare Quick Tunnel`);
+    const heading = document.createElement('h5');
+    heading.textContent = 'Cloudflare Quick Tunnel';
+    const status = document.createElement('p');
+    status.className = 'managed-quick-tunnel-status';
+    const busy = quickTunnelPending.has(project);
+    status.dataset.state = busy ? 'starting' : failure ? 'unavailable' : (state?.connector || 'unknown');
+    status.textContent = busy
+      ? '正在套用設定並啟動 tunnel…'
+      : failure
+      ? `狀態無法取得：${failure}`
+      : `狀態：${quickTunnelStatusLabel(state?.connector)}`;
+    section.append(heading, status);
+
+    if (state?.url && isQuickTunnelUrl(state.url)) {
+      const link = document.createElement('a');
+      link.href = state.url;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      link.textContent = state.url;
+      link.setAttribute('aria-label', `${project} 的 Cloudflare Quick Tunnel 網址（在新分頁開啟）`);
+      section.append(link);
+    }
+
+    const controls = document.createElement('div');
+    controls.className = 'managed-quick-tunnel-controls';
+    const label = document.createElement('label');
+    label.textContent = 'Project API Port';
+    const port = document.createElement('input');
+    port.type = 'number';
+    port.min = '1';
+    port.max = '65535';
+    port.step = '1';
+    port.value = String(state?.port || defaultQuickTunnelPort);
+    label.append(port);
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = '套用連接埠並啟動';
+    const runtimeReady = runtimeStatus(runtime) === 'running';
+    port.disabled = busy || !runtimeReady;
+    button.disabled = busy || !runtimeReady;
+    button.onclick = () => configureQuickTunnel(runtime, port.value);
+    controls.append(label, button);
+    section.append(controls);
+
+    const note = document.createElement('p');
+    note.className = 'managed-quick-tunnel-note';
+    note.textContent = '免 Cloudflare 帳號的臨時公開網址（適合開發／測試，非正式服務）。請在 Project API／應用程式本身設定存取保護；Runtime 停止時 tunnel 會一併停止，網址可能變更。';
+    section.append(note);
+    return section;
+  }
+
   function renderRuntimeRow(runtime) {
     const item = document.createElement('li');
     const article = document.createElement('article');
@@ -168,6 +249,7 @@
       actions.append(unavailable);
     }
     article.append(heading, kind, project, group, profile, host, status, timestamp, actions);
+    if (runtime.kind === 'project-main') article.append(renderQuickTunnel(runtime));
     item.append(article);
     return item;
   }
@@ -223,6 +305,28 @@
     if (!inventoryFailed) {
       runtimes = Array.isArray(inventory.value?.runtimes) ? inventory.value.runtimes : [];
     }
+    if (!inventoryFailed) {
+      const projects = [...new Set(runtimes
+        .filter((runtime) => runtime.kind === 'project-main' && typeof runtime.projectName === 'string')
+        .map((runtime) => runtime.projectName))];
+      const generations = new Map(projects.map((project) => [project, quickTunnelGenerations.get(project) || 0]));
+      const tunnelResults = await Promise.allSettled(projects.map(async (project) => ({
+        project,
+        status: await readJson(`/bff/project-runtimes/${encodeURIComponent(project)}/cloudflare-quick-tunnel`),
+      })));
+      if (current !== requestNumber) return;
+      for (let index = 0; index < tunnelResults.length; index += 1) {
+        const result = tunnelResults[index];
+        const project = projects[index];
+        if ((quickTunnelGenerations.get(project) || 0) !== generations.get(project)) continue;
+        if (result.status === 'fulfilled') {
+          quickTunnelStatuses.set(project, result.value.status);
+          quickTunnelErrors.delete(project);
+        } else {
+          quickTunnelErrors.set(project, result.reason.message);
+        }
+      }
+    }
     hosts = healthFailed ? null : (Array.isArray(health.value?.hosts) ? health.value.hosts : []);
     const failures = [];
     if (inventoryFailed) failures.push(`Runtime 清單無法更新：${inventory.reason.message}`);
@@ -236,7 +340,9 @@
   function schedulePolling() {
     clearTimeout(pollTimer);
     if (window.sshdeck.page !== 'containers' || document.hidden) return;
-    const transitioning = pending.size > 0 || runtimes.some((runtime) => ['provisioning', 'stopping', 'deleting'].includes(runtime.status));
+    const transitioning = pending.size > 0 || quickTunnelPending.size > 0
+      || [...quickTunnelStatuses.values()].some((status) => status.connector === 'starting')
+      || runtimes.some((runtime) => ['provisioning', 'stopping', 'deleting'].includes(runtime.status));
     pollTimer = setTimeout(async () => {
       await refresh();
       schedulePolling();
@@ -256,6 +362,35 @@
       error.textContent = `無法${action === 'start' ? '啟動' : '停止'} Runtime：${reason.message}`;
     } finally {
       pending.delete(key);
+      renderRuntimes();
+      schedulePolling();
+    }
+  }
+
+  async function configureQuickTunnel(runtime, value) {
+    const project = runtime.projectName;
+    const port = Number(value);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      quickTunnelErrors.set(project, '連接埠必須是 1 到 65535 的整數');
+      renderRuntimes();
+      return;
+    }
+    quickTunnelPending.add(project);
+    quickTunnelGenerations.set(project, (quickTunnelGenerations.get(project) || 0) + 1);
+    quickTunnelErrors.delete(project);
+    renderRuntimes();
+    try {
+      const status = await readJson(`/bff/project-runtimes/${encodeURIComponent(project)}/cloudflare-quick-tunnel`, {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ port }),
+      });
+      quickTunnelStatuses.set(project, status);
+      quickTunnelErrors.delete(project);
+    } catch (reason) {
+      quickTunnelErrors.set(project, reason.message);
+    } finally {
+      quickTunnelPending.delete(project);
       renderRuntimes();
       schedulePolling();
     }
