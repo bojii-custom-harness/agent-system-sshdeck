@@ -8,7 +8,6 @@ const os = require('node:os');
 const path = require('node:path');
 const { randomBytes } = require('node:crypto');
 const { startUi } = require('../bin/sshdeck.js');
-const { DOCKER_SETUP_SCRIPT } = require('../lib/docker-setup');
 
 let browserModule = process.env.SSHDECK_PLAYWRIGHT_MODULE;
 if (!browserModule) {
@@ -33,6 +32,7 @@ function sendJson(response, status, payload) {
 async function createFakeService(uiToken) {
   const state = {
     execRequests: [],
+    genericExecRequests: [],
     trustedFingerprint: null,
     currentFingerprint: 'SHA256:docker-fixture-host-key',
     execBehavior: 'ready',
@@ -91,6 +91,11 @@ async function createFakeService(uiToken) {
       }
       if (request.method === 'POST' && pathname === '/v1/hosts/fixture-host/exec') {
         const body = JSON.parse(await readBody(request));
+        state.genericExecRequests.push(body);
+        return sendJson(response, 400, { code: 'UNEXPECTED_GENERIC_EXEC', error: 'Docker setup must use its dedicated route' });
+      }
+      if (request.method === 'POST' && pathname === '/v1/hosts/fixture-host/docker-setup') {
+        const body = JSON.parse(await readBody(request));
         state.execRequests.push(body);
         if (state.locked) {
           return sendJson(response, 423, { code: 'SERVICE_LOCKED', error: 'SSHDeck service 已鎖定' });
@@ -124,6 +129,10 @@ async function createFakeService(uiToken) {
           response.end(`${JSON.stringify({ type: 'stderr', data: 'Unsupported Ubuntu release.\n' })}\n${JSON.stringify({ type: 'exit', code: 20 })}\n`);
         } else if (state.execBehavior === 'permission-denied') {
           response.end(`${JSON.stringify({ type: 'stderr', data: 'Docker is running, but this SSH account cannot access the daemon.\n' })}\n${JSON.stringify({ type: 'exit', code: 24 })}\n`);
+        } else if (['sudo-required', 'sudo-rejected'].includes(state.execBehavior) && !body.sudoPassword) {
+          response.end(`${JSON.stringify({ type: 'stderr', data: 'A sudo password is required for this one-time Docker setup.\n' })}\n${JSON.stringify({ type: 'exit', code: 26 })}\n`);
+        } else if (state.execBehavior === 'sudo-rejected') {
+          response.end(`${JSON.stringify({ type: 'stderr', data: 'The sudo password was rejected.\n' })}\n${JSON.stringify({ type: 'exit', code: 27 })}\n`);
         } else {
           response.end(`${JSON.stringify({ type: 'stdout', data: 'SSHDECK_DOCKER_READY\n' })}\n${JSON.stringify({ type: 'exit', code: 0 })}\n`);
         }
@@ -254,7 +263,8 @@ test('Chromium：SSHDeck 主機頁可確認並執行固定 Docker 配置，拒�
     assert.ok(confirmationMessages.some((message) => (
       message.includes('fixture-host（root@ubuntu-fixture:22）')
       && message.includes('Ubuntu 24.04／26.04 與 systemd')
-      && message.includes('root 或可用的非互動 sudo')
+      && message.includes('遠端 root 或 sudo 權限')
+      && message.includes('本次操作中詢問一次，不會保存')
       && message.includes('不會將登入帳號加入 docker 群組')
       && message.includes('不會更動既有容器、映像、volume 或資料')
     )));
@@ -262,12 +272,51 @@ test('Chromium：SSHDeck 主機頁可確認並執行固定 Docker 配置，拒�
     assert.equal(service.execRequests[0].expectedFingerprint, undefined);
     assert.equal(service.execRequests[1].expectedFingerprint, 'SHA256:docker-fixture-host-key');
     for (const request of service.execRequests) {
-      const command = request.command;
-      const encoded = /^printf '%s' '([A-Za-z0-9+/=]+)' \| base64 -d \| sh$/.exec(command)?.[1];
-      assert.ok(encoded, 'service 收到固定且安全封裝的 Docker 配置命令');
-      assert.equal(Buffer.from(encoded, 'base64').toString('utf8'), DOCKER_SETUP_SCRIPT);
+      assert.equal(Object.hasOwn(request, 'command'), false, '專用配置 API 不接受任意遠端命令');
       assert.equal(Object.hasOwn(request, 'alias'), false);
     }
+    assert.equal(service.genericExecRequests.length, 0, 'Docker 配置不得轉送至通用 exec API');
+
+    service.execBehavior = 'sudo-required';
+    const requestsBeforePassword = service.execRequests.length;
+    await setupButton.click();
+    const passwordDialog = page.locator('#sudo-password-dialog');
+    await passwordDialog.waitFor({ state: 'visible' });
+    const passwordInput = page.locator('#sudo-password');
+    assert.equal(await passwordInput.getAttribute('type'), 'password');
+    const testPassword = 'fixture-only-sudo-password';
+    await passwordInput.fill(testPassword);
+    await passwordDialog.getByRole('button', { name: '繼續配置' }).click();
+    await page.locator('#docker-setup-sessions .docker-setup-session').first()
+      .getByText('Docker 已配置，且目前 SSH 登入帳號可使用 Docker。').waitFor();
+    assert.equal(await passwordDialog.evaluate((dialog) => dialog.open), false);
+    assert.equal(await passwordInput.inputValue(), '', '送出後立即清除密碼欄位');
+    assert.equal(service.execRequests.length, requestsBeforePassword + 2, 'sudo 密碼只觸發一次固定配置重試');
+    assert.equal(service.execRequests[requestsBeforePassword].sudoPassword, undefined);
+    assert.equal(service.execRequests[requestsBeforePassword + 1].sudoPassword, testPassword,
+      '密碼只放入專用 Docker setup 要求，不會放進 command 欄位');
+    assert.equal(JSON.stringify(service.genericExecRequests).includes(testPassword), false);
+    assert.equal(page.url().includes(testPassword), false);
+    assert.equal((await page.locator('#docker-setup-sessions').textContent()).includes(testPassword), false);
+
+    service.execBehavior = 'sudo-rejected';
+    const requestsBeforeRejectedPassword = service.execRequests.length;
+    await setupButton.click();
+    await passwordDialog.waitFor({ state: 'visible' });
+    await passwordInput.fill(testPassword);
+    await passwordDialog.getByRole('button', { name: '繼續配置' }).click();
+    await page.getByText(/sudo 密碼錯誤，或此 SSH 登入帳號沒有 sudo 權限/).waitFor();
+    assert.equal(service.execRequests.length, requestsBeforeRejectedPassword + 2);
+    assert.equal(service.execRequests[requestsBeforeRejectedPassword + 1].sudoPassword, testPassword);
+
+    service.execBehavior = 'sudo-required';
+    const requestsBeforePasswordCancel = service.execRequests.length;
+    await setupButton.click();
+    await passwordDialog.waitFor({ state: 'visible' });
+    await passwordDialog.getByRole('button', { name: '取消' }).click();
+    await page.getByText('已取消 Docker 配置；尚未執行需要 sudo 的安裝步驟。').waitFor();
+    assert.equal(service.execRequests.length, requestsBeforePasswordCancel + 1, '取消密碼輸入不得重試安裝');
+    service.execBehavior = 'ready';
 
     const requestsBeforeFailure = service.execRequests.length;
     service.execBehavior = 'unsupported';
@@ -357,6 +406,14 @@ test('Chromium：SSHDeck 主機頁可確認並執行固定 Docker 配置，拒�
     });
     assert.equal(invalid.status, 400);
     assert.equal(service.execRequests.length, requestsBeforeInvalidPayload, '專用配置 route 不得轉送瀏覽器提供的命令');
+    const insecurePassword = await fetch(`${ui.url}api/hosts/fixture-host/docker-setup`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ sudoPassword: 'fixture-only-not-a-secret' }),
+    });
+    assert.equal(insecurePassword.status, 400, '缺少 HTTPS／localhost browser Origin 時不得轉送 sudo 密碼');
+    assert.equal((await insecurePassword.json()).code, 'INSECURE_SUDO_PASSWORD_TRANSPORT');
+    assert.equal(service.execRequests.length, requestsBeforeInvalidPayload, '不安全傳輸不得抵達 SSHDeck service');
     assert.equal(service.tokenRejected, false);
     const browserContent = await page.evaluate(() => document.documentElement.innerHTML + document.body.innerText);
     assert.equal(browserContent.includes(serviceToken), false, 'service token 不得進入瀏覽器內容');

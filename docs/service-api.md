@@ -58,6 +58,7 @@ Authorization: Bearer <server-side-token>
 | `DELETE /v1/keys/{id}` | UI token | 只可刪除未關聯金鑰；仍有任何主機關聯時以 `409 KEY_IN_USE` 拒絕。 |
 | `POST /v1/hosts/{alias}/check` | CLI 或 UI token | 以服務憑證檢查 SSH；不設定 `expectedFingerprint` 時未知／變更指紋回 `409`。 |
 | `POST /v1/hosts/{alias}/exec` | CLI 或 UI token | JSON `{ "command": "..." }`，以 NDJSON 回傳單次遠端命令串流。 |
+| `POST /v1/hosts/{alias}/docker-setup` | 僅 UI token | 執行 SSHDeck 內建的固定 Docker 配置腳本；JSON 僅接受可選的 `expectedFingerprint` 與 `sudoPassword`，不接受任意命令。 |
 | `GET /v1/hosts/{alias}/terminal` | 僅 UI token | WebSocket upgrade，建立該受管 alias 的互動 SSH PTY；拒絕 CLI token、未知主機及手動鎖定狀態。 |
 | `POST /v1/lock`、`POST /v1/unlock` | UI token | 手動鎖定／明確解鎖所有服務金鑰。解鎖只在服務端完成。 |
 | `POST /v1/hosts/{alias}/tcp-tunnel-targets` | 僅 UI token | 為單一受管 alias 建立暫存、精確 TCP target grant；不由 UI adapter 代理。 |
@@ -70,6 +71,12 @@ SSHDECK_MODE=service sshdeck host trust <alias> --fingerprint SHA256:<人工核�
 ```
 
 此命令不互動、不接受自動信任；未核對的 host key 會阻擋遠端命令。
+
+### Docker 配置與一次性 sudo 密碼
+
+`POST /v1/hosts/{alias}/docker-setup` 首次不帶密碼執行固定腳本。若目標需要 sudo 密碼，NDJSON 以 exit code `26` 回報，且在此結果前不會執行套件安裝。UI 可在使用者明確輸入後，以 `sudoPassword` 重試同一個專用 route；服務會把密碼作為一次性 SSH channel stdin 傳送，不放入遠端命令、argv、URL 或一般 log，也不寫入主機設定、服務資料或其他持久儲存。SSHDeck 不會把密碼回傳瀏覽器或寫入輸出；密碼驗證失敗以 exit code `27` 結束，且不開始安裝。若目標原本已支援 `sudo -n`，仍沿用免密碼路徑；否則每個 root 操作都清除 sudo timestamp 並從 stdin 驗證密碼。
+
+包含 `sudoPassword` 的要求只允許經 HTTPS 或 localhost／loopback 傳輸。UI adapter 會在瀏覽器要求與固定 service origin 兩段都拒絕不安全傳輸；service route 也要求 UI token，並在 loopback 或 HTTPS ingress 下接受密碼要求。一般 `exec` route 不接受 stdin 密碼或其他 Docker setup 欄位；不得以 `exec` 代替此專用流程。
 
 ## TCP tunnel target grant
 

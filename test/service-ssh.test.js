@@ -23,7 +23,7 @@ const {
 const enabled = process.env.SSHDECK_TEST_SERVICE_SSH === '1';
 
 function fixtureEnabled() {
-  return enabled ? false : 'Set SSHDECK_TEST_SERVICE_SSH=1 to start the task-owned WSL OpenSSH fixture.';
+  return enabled ? false : 'Set SSHDECK_TEST_SERVICE_SSH=1 to start the task-owned WSL OpenSSH fixture; set SSHDECK_TEST_WSL_DISTRO if needed.';
 }
 
 function directSshExec({ host, port, privateKey, passphrase, expectedFingerprint, command }) {
@@ -114,6 +114,25 @@ test('真實 SSHDeck service／雙 OpenSSH targets：信任、持久憑證、串
     assert.equal(directProbe.stdout, 'target-a\n');
 
     server = await startService({ env, port: 0 });
+    let sshStdinStdout = '';
+    let sshStdinStderr = '';
+    const stdinHost = {
+      alias: 'stdin-probe',
+      hostname: '127.0.0.1',
+      port: fixture.ports[0],
+      username: 'root',
+      keyPath: path.join(temp, 'stdin-probe-key'),
+      [ssh.SERVICE_PRIVATE_KEY]: Buffer.from(keyPair.private),
+    };
+    const stdinCode = await ssh.exec(path.join(temp, 'stdin-probe-hosts.json'), stdinHost, passphrase,
+      'IFS= read -r line; printf "stdin:%s\\n" "$line"', {
+        expectedFingerprint: fixture.fingerprints.a,
+        stdinData: Buffer.from('fixture-only-stdin-value\n'),
+        onStdout: (chunk) => { sshStdinStdout += chunk.toString('utf8'); },
+        onStderr: (chunk) => { sshStdinStderr += chunk.toString('utf8'); },
+      });
+    assert.equal(stdinCode, 0, `SSHDeck ssh.exec 應以 SSH stdin 傳送一次性資料：${sshStdinStderr}`);
+    assert.equal(sshStdinStdout, 'stdin:fixture-only-stdin-value\n');
     for (const [alias, port] of [['target-a', fixture.ports[0]], ['target-b', fixture.ports[1]]]) {
       const createdHost = await ui('/v1/hosts', {
         method: 'POST',

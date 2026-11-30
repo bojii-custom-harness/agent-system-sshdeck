@@ -10,7 +10,7 @@ const { randomUUID } = require('node:crypto');
 const { StringDecoder } = require('node:string_decoder');
 const { WebSocketServer, WebSocket } = require('ws');
 const ssh = require('../lib/ssh');
-const { dockerSetupCommand } = require('../lib/docker-setup');
+const { dockerSetupCommand, isValidSudoPassword } = require('../lib/docker-setup');
 
 function normalizeBasePath(value = '') {
   if (typeof value !== 'string') throw new Error('SSHDECK_BASE_PATH 必須是絕對路徑');
@@ -474,6 +474,36 @@ function trustedRequest(req, port) {
   }
 }
 
+function isLoopbackHostname(hostname) {
+  const normalized = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
+  return normalized === 'localhost' || normalized === '127.0.0.1' || normalized === '::1';
+}
+
+function secureBrowserRequest(req) {
+  if (req.socket?.encrypted) return true;
+  if (typeof req.headers.origin !== 'string') return false;
+  try {
+    const origin = new URL(req.headers.origin);
+    const requestHost = new URL(`http://${req.headers.host}`);
+    if (origin.protocol === 'https:') return true;
+    return origin.protocol === 'http:'
+      && isLoopbackHostname(origin.hostname)
+      && isLoopbackHostname(requestHost.hostname)
+      && origin.host.toLowerCase() === requestHost.host.toLowerCase();
+  } catch {
+    return false;
+  }
+}
+
+function secureServiceOrigin(originValue) {
+  try {
+    const origin = new URL(originValue);
+    return origin.protocol === 'https:' || (origin.protocol === 'http:' && isLoopbackHostname(origin.hostname));
+  } catch {
+    return false;
+  }
+}
+
 const page = `<!doctype html>
 <html lang="zh-Hant">
 <meta charset="utf-8">
@@ -585,7 +615,16 @@ const page = `<!doctype html>
     <button type="submit">匯入登入金鑰</button>
     <button id="cancel-key-import" type="button">取消</button>
   </form>
-</dialog>
+ </dialog>
+ <dialog id="sudo-password-dialog" aria-labelledby="sudo-password-heading">
+   <form id="sudo-password-form">
+     <h2 id="sudo-password-heading">需要遠端 sudo 密碼</h2>
+     <p>這個密碼只會用於目前這次 SSH Docker 配置，不會保存。請輸入遠端登入帳號的 sudo 密碼。</p>
+     <label>遠端 sudo 密碼 <input id="sudo-password" type="password" autocomplete="current-password" required></label>
+     <button type="submit">繼續配置</button>
+     <button id="cancel-sudo-password" type="button">取消</button>
+   </form>
+ </dialog>
 <section id="key-info" aria-label="登入金鑰資訊" hidden>
   <label id="guide-username-label" hidden>指南中的遠端使用者名稱 <input id="guide-username" autocomplete="off"></label>
   <pre id="key-output"></pre>
@@ -629,6 +668,9 @@ const keyImportDialog = document.querySelector('#key-import-dialog');
 const keyImportForm = document.querySelector('#key-import-form');
 const privateKeyFile = document.querySelector('#private-key-file');
 const importKeyPassphrase = document.querySelector('#import-key-passphrase');
+const sudoPasswordDialog = document.querySelector('#sudo-password-dialog');
+const sudoPasswordForm = document.querySelector('#sudo-password-form');
+const sudoPasswordInput = document.querySelector('#sudo-password');
 const keyOutput = document.querySelector('#key-output');
 const copyPublicKey = document.querySelector('#copy-public-key');
 const copyGuide = document.querySelector('#copy-guide');
@@ -678,6 +720,34 @@ function askPassphrase() {
     document.querySelector('#cancel-unlock').onclick = () => finish(null);
     unlockDialog.showModal();
     passphraseInput.focus();
+  });
+}
+
+function askSudoPassword(signal) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      sudoPasswordDialog.removeEventListener('cancel', cancel);
+      signal?.removeEventListener('abort', abort);
+      sudoPasswordDialog.close();
+      sudoPasswordInput.value = '';
+      resolve(value);
+    };
+    const cancel = (event) => { event?.preventDefault(); finish(null); };
+    const abort = () => finish(null);
+    sudoPasswordDialog.addEventListener('cancel', cancel, { once: true });
+    signal?.addEventListener('abort', abort, { once: true });
+    sudoPasswordForm.onsubmit = (event) => {
+      event.preventDefault();
+      if (!sudoPasswordInput.value) return;
+      finish(sudoPasswordInput.value);
+    };
+    document.querySelector('#cancel-sudo-password').onclick = () => finish(null);
+    if (signal?.aborted) return abort();
+    sudoPasswordDialog.showModal();
+    sudoPasswordInput.focus();
   });
 }
 
@@ -1144,34 +1214,46 @@ async function refresh() {
   }
 }
 
-async function runRemoteCommand(host, command, controller, output, expectedFingerprint, operation = 'exec') {
+async function runRemoteCommand(host, command, controller, output, expectedFingerprint, operation = 'exec', sudoPassword) {
   const isDockerSetup = operation === 'docker-setup';
   const route = isDockerSetup
     ? '/api/hosts/' + encodeURIComponent(host.alias) + '/docker-setup'
     : '/api/exec';
   const body = isDockerSetup
-    ? (expectedFingerprint ? { expectedFingerprint } : {})
+    ? {
+      ...(expectedFingerprint ? { expectedFingerprint } : {}),
+      ...(typeof sudoPassword === 'string' ? { sudoPassword } : {}),
+    }
     : { alias: host.alias, command, ...(expectedFingerprint ? { expectedFingerprint } : {}) };
-  let response = await fetch(route, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(body),
-    signal: controller.signal,
-  });
+  let requestBody = JSON.stringify(body);
+  const requestBytes = new TextEncoder().encode(requestBody);
+  requestBody = '';
+  if (Object.hasOwn(body, 'sudoPassword')) body.sudoPassword = '';
+  let response;
+  try {
+    response = await fetch(route, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: requestBytes,
+      signal: controller.signal,
+    });
+  } finally {
+    requestBytes.fill(0);
+  }
   if (response.status === 428) {
     if (!await unlock(host)) throw Error('已取消金鑰解鎖');
-    return runRemoteCommand(host, command, controller, output, expectedFingerprint, operation);
+    return runRemoteCommand(host, command, controller, output, expectedFingerprint, operation, sudoPassword);
   }
   if (response.status === 423 && sshdeckConfig.mode === 'service') {
     if (!await unlock(host)) throw Error('已取消服務解鎖');
-    return runRemoteCommand(host, command, controller, output, expectedFingerprint, operation);
+    return runRemoteCommand(host, command, controller, output, expectedFingerprint, operation, sudoPassword);
   }
   if (response.status === 409) {
     const challenge = await response.json();
     if (['HOST_TRUST_REQUIRED', 'HOST_KEY_CHANGED'].includes(challenge.code)) {
       const previous = challenge.previousFingerprint ? '（原信任 ' + challenge.previousFingerprint + '）' : '';
       if (!confirm('SSH 主機指紋：' + challenge.fingerprint + previous + '。你已從可信管道核對此指紋嗎？')) throw Error('已拒絕主機指紋；未執行命令');
-      return runRemoteCommand(host, command, controller, output, challenge.fingerprint, operation);
+      return runRemoteCommand(host, command, controller, output, challenge.fingerprint, operation, sudoPassword);
     }
     throw Error(challenge.error || '遠端命令失敗');
   }
@@ -1203,7 +1285,7 @@ async function configureDocker(host, button) {
   const confirmed = confirm(
     '將在遠端主機 ' + target + ' 自動配置 Docker。\\n\\n'
     + '只支援 Ubuntu 24.04／26.04 與 systemd；缺少 Docker 時會使用 apt 安裝 Ubuntu docker.io 套件，並啟用／啟動 Docker。'
-    + '需要 root 或可用的非互動 sudo。\\n'
+    + '需要遠端 root 或 sudo 權限；若 sudo 要求密碼，SSHDeck 會在本次操作中詢問一次，不會保存。\\n'
     + '不會將登入帳號加入 docker 群組，不會改寫 Docker daemon 設定，也不會更動既有容器、映像、volume 或資料。\\n\\n'
     + '確認只對上述主機執行？',
   );
@@ -1235,7 +1317,29 @@ async function configureDocker(host, button) {
   dockerSetupSessions.prepend(section);
 
   try {
-    const exitCode = await runRemoteCommand(host, '', controller, output, undefined, 'docker-setup');
+    let exitCode = await runRemoteCommand(host, '', controller, output, undefined, 'docker-setup');
+    if (exitCode === 26) {
+      const localHttp = location.protocol === 'http:'
+        && ['localhost', '127.0.0.1', '[::1]', '::1'].includes(location.hostname.toLowerCase());
+      if (!sshdeckConfig.sudoPasswordSupported || (location.protocol !== 'https:' && !localHttp)) {
+        status.textContent = '此 SSH 帳號需要 sudo 密碼；為保護密碼，請改用 HTTPS 或 localhost 連線後再試。';
+        return;
+      }
+      status.textContent = '請輸入遠端 sudo 密碼以繼續本次 Docker 配置…';
+      let sudoPassword = await askSudoPassword(controller.signal);
+      if (sudoPassword === null) {
+        status.textContent = controller.signal.aborted
+          ? '本機 SSH 工作階段已中斷；遠端程序是否停止無法保證，且不會自動重送。'
+          : '已取消 Docker 配置；尚未執行需要 sudo 的安裝步驟。';
+        return;
+      }
+      status.textContent = '正在透過 SSH stdin 驗證 sudo 並配置 Docker…';
+      try {
+        exitCode = await runRemoteCommand(host, '', controller, output, undefined, 'docker-setup', sudoPassword);
+      } finally {
+        sudoPassword = '';
+      }
+    }
     cancel.disabled = true;
     if (exitCode === 0) {
       status.textContent = 'Docker 已配置，且目前 SSH 登入帳號可使用 Docker。';
@@ -1246,6 +1350,8 @@ async function configureDocker(host, button) {
       }
     } else if (exitCode === 24) {
       status.textContent = 'Docker 已安裝並啟動，但目前 SSH 登入帳號沒有 Docker daemon 權限；未自動加入 docker 群組。請依管理員指南明確處理後重新登入。';
+    } else if (exitCode === 27) {
+      status.textContent = 'sudo 密碼錯誤，或此 SSH 登入帳號沒有 sudo 權限；尚未開始安裝。請確認後明確重試。';
     } else {
       status.textContent = 'Docker 自動配置未完成（遠端結束狀態 '
         + (exitCode ?? '未知') + '）。請檢視輸出、修正後再明確重試。';
@@ -1325,8 +1431,14 @@ refresh().catch((reason) => { error.textContent = reason.message; document.query
 </body>
 </html>`;
 
-function renderPage({ basePath = '', mode = 'standalone', returnTo = '/workspace', agentSystemIntegration = false } = {}) {
-  const configuration = JSON.stringify({ basePath, mode, agentSystemIntegration })
+function renderPage({
+  basePath = '',
+  mode = 'standalone',
+  returnTo = '/workspace',
+  agentSystemIntegration = false,
+  sudoPasswordSupported = true,
+} = {}) {
+  const configuration = JSON.stringify({ basePath, mode, agentSystemIntegration, sudoPasswordSupported })
     .replaceAll('<', '\\u003c')
     .replaceAll('>', '\\u003e')
     .replaceAll('&', '\\u0026')
@@ -1344,16 +1456,35 @@ function renderPage({ basePath = '', mode = 'standalone', returnTo = '/workspace
 }
 
 async function handleServiceUiRequest(routePath, req, res, serviceConfig, send) {
-  const serviceRequest = async (route, method = 'GET', body, signal) => fetch(`${serviceConfig.origin}${route}`, {
-    method,
-    headers: {
-      authorization: `Bearer ${serviceConfig.token}`,
-      accept: 'application/json',
-      ...(body === undefined ? {} : { 'content-type': 'application/json' }),
-    },
-    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-    ...(signal ? { signal } : { signal: AbortSignal.timeout(15_000) }),
-  });
+  const serviceRequest = async (route, method = 'GET', body, signal) => {
+    const sensitive = body && typeof body.sudoPassword === 'string';
+    let serializedBody;
+    let bodyBytes;
+    if (body !== undefined) {
+      serializedBody = JSON.stringify(body);
+      if (sensitive) {
+        body.sudoPassword = '';
+        bodyBytes = Buffer.from(serializedBody, 'utf8');
+        serializedBody = '';
+      }
+    }
+    try {
+      return await fetch(`${serviceConfig.origin}${route}`, {
+        method,
+        headers: {
+          authorization: `Bearer ${serviceConfig.token}`,
+          accept: 'application/json',
+          ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+          ...(sensitive ? { origin: serviceConfig.origin } : {}),
+        },
+        ...(body === undefined ? {} : { body: sensitive ? bodyBytes : serializedBody }),
+        ...(signal ? { signal } : { signal: AbortSignal.timeout(15_000) }),
+      });
+    } finally {
+      bodyBytes?.fill(0);
+      if (sensitive) serializedBody = '';
+    }
+  };
   const readPayload = async (response) => {
     if (response.status === 204) return null;
     try { return await response.json(); } catch {
@@ -1369,16 +1500,24 @@ async function handleServiceUiRequest(routePath, req, res, serviceConfig, send) 
     try { return await readJsonBody(req); }
     catch (error) { return send(error.status || 400, { error: error.message }); }
   };
-  const streamServiceExec = async (remoteAlias, command, expectedFingerprint) => {
+  const streamServiceExec = async (remoteAlias, command, expectedFingerprint, dockerSetup = false, sudoPassword) => {
     const controller = new AbortController();
     const abort = () => controller.abort();
     req.once('aborted', abort);
     res.once('close', () => { if (!res.writableEnded) abort(); });
     try {
-      const response = await serviceRequest(`/v1/hosts/${encodeURIComponent(remoteAlias)}/exec`, 'POST', {
-        command,
-        ...(typeof expectedFingerprint === 'string' ? { expectedFingerprint } : {}),
-      }, controller.signal);
+      const serviceBody = dockerSetup
+        ? {
+          ...(typeof expectedFingerprint === 'string' ? { expectedFingerprint } : {}),
+          ...(typeof sudoPassword === 'string' ? { sudoPassword } : {}),
+        }
+        : {
+          command,
+          ...(typeof expectedFingerprint === 'string' ? { expectedFingerprint } : {}),
+        };
+      sudoPassword = '';
+      const serviceRoute = `/v1/hosts/${encodeURIComponent(remoteAlias)}/${dockerSetup ? 'docker-setup' : 'exec'}`;
+      const response = await serviceRequest(serviceRoute, 'POST', serviceBody, controller.signal);
       if (!response.ok) return send(response.status, await readPayload(response));
       res.writeHead(response.status, {
         'content-type': response.headers.get('content-type') || 'application/x-ndjson; charset=utf-8',
@@ -1477,12 +1616,29 @@ async function handleServiceUiRequest(routePath, req, res, serviceConfig, send) 
     const encodedAlias = encodeURIComponent(alias);
     if (action === 'docker-setup' && req.method === 'POST') {
       const body = await requestJson();
-      if (!body || res.writableEnded) return;
-      if (Object.keys(body).some((key) => key !== 'expectedFingerprint')
-        || (body.expectedFingerprint !== undefined && typeof body.expectedFingerprint !== 'string')) {
-        return send(400, { code: 'INVALID_DOCKER_SETUP_REQUEST', error: 'Docker 配置要求只接受可選的主機指紋確認值' });
+      if (res.writableEnded) return;
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        return send(400, { code: 'INVALID_DOCKER_SETUP_REQUEST', error: 'Docker 配置要求格式無效' });
       }
-      return streamServiceExec(alias, dockerSetupCommand(), body.expectedFingerprint);
+      if (Object.keys(body).some((key) => !['expectedFingerprint', 'sudoPassword'].includes(key))
+        || (body.expectedFingerprint !== undefined && typeof body.expectedFingerprint !== 'string')
+        || (body.sudoPassword !== undefined && !isValidSudoPassword(body.sudoPassword))) {
+        if (Object.hasOwn(body, 'sudoPassword')) body.sudoPassword = '';
+        return send(400, { code: 'INVALID_DOCKER_SETUP_REQUEST', error: 'Docker 配置要求格式無效' });
+      }
+      let sudoPassword = body.sudoPassword;
+      body.sudoPassword = '';
+      if (typeof sudoPassword === 'string'
+        && (!secureBrowserRequest(req) || !secureServiceOrigin(serviceConfig.origin))) {
+        sudoPassword = '';
+        return send(400, {
+          code: 'INSECURE_SUDO_PASSWORD_TRANSPORT',
+          error: 'sudo 密碼只允許經 HTTPS 或 localhost 傳送；請調整 UI／service 的安全連線後重試。',
+        });
+      }
+      const streamed = streamServiceExec(alias, '', body.expectedFingerprint, true, sudoPassword);
+      sudoPassword = '';
+      return streamed;
     }
     if (!action && req.method === 'PUT') {
       const body = await requestJson();
@@ -1594,7 +1750,13 @@ function createServer({
     const routePath = basePath ? requestUrl.pathname.slice(basePath.length) || '/' : requestUrl.pathname;
     if (req.method === 'GET' && routePath === '/') {
       const returnTo = requestUrl.searchParams.get('returnTo') ?? requestUrl.searchParams.get('return');
-      return send(200, renderPage({ basePath, mode, returnTo, agentSystemIntegration }), 'text/html');
+      return send(200, renderPage({
+        basePath,
+        mode,
+        returnTo,
+        agentSystemIntegration,
+        sudoPasswordSupported: mode !== 'service' || secureServiceOrigin(serviceConfig.origin),
+      }), 'text/html');
     }
     const assetPath = routePath;
     if (req.method === 'GET' && assets[assetPath]) {
@@ -1688,17 +1850,40 @@ function createServer({
       try {
         const alias = match && decodeURIComponent(match[1]);
         const input = JSON.parse(body || '{}');
+        body = '';
         if (executing || dockerSetup) {
           const remoteAlias = dockerSetup ? alias : input.alias;
-          const host = readHosts(dataFile).find((item) => item.alias === remoteAlias);
-          if (!host) return send(404, { error: `找不到主機：${remoteAlias || ''}` });
-          const keyPath = ssh.keyPathFor(host);
-          if (!unlockedKeys.has(keyPath)) return send(428, { error: '請先解鎖此主機的登入金鑰' });
-          if (dockerSetup && (Object.keys(input).some((key) => key !== 'expectedFingerprint')
-            || (input.expectedFingerprint !== undefined && typeof input.expectedFingerprint !== 'string'))) {
-            return send(400, { code: 'INVALID_DOCKER_SETUP_REQUEST', error: 'Docker 配置要求只接受可選的主機指紋確認值' });
+          let sudoPassword;
+          if (dockerSetup) {
+            if (!input || typeof input !== 'object' || Array.isArray(input)
+              || Object.keys(input).some((key) => !['expectedFingerprint', 'sudoPassword'].includes(key))
+              || (input.expectedFingerprint !== undefined && typeof input.expectedFingerprint !== 'string')
+              || (input.sudoPassword !== undefined && !isValidSudoPassword(input.sudoPassword))) {
+              if (input && typeof input === 'object' && Object.hasOwn(input, 'sudoPassword')) input.sudoPassword = '';
+              return send(400, { code: 'INVALID_DOCKER_SETUP_REQUEST', error: 'Docker 配置要求格式無效' });
+            }
+            sudoPassword = input.sudoPassword;
+            input.sudoPassword = '';
           }
-          const remoteCommand = dockerSetup ? dockerSetupCommand() : input.command;
+          const host = readHosts(dataFile).find((item) => item.alias === remoteAlias);
+          if (!host) { sudoPassword = ''; return send(404, { error: `找不到主機：${remoteAlias || ''}` }); }
+          const keyPath = ssh.keyPathFor(host);
+          if (!unlockedKeys.has(keyPath)) { sudoPassword = ''; return send(428, { error: '請先解鎖此主機的登入金鑰' }); }
+          let stdinData;
+          if (typeof sudoPassword === 'string') {
+            if (!secureBrowserRequest(req)) {
+              sudoPassword = '';
+              return send(400, {
+                code: 'INSECURE_SUDO_PASSWORD_TRANSPORT',
+                error: 'sudo 密碼只允許經 HTTPS 或 localhost 傳送',
+              });
+            }
+            stdinData = Buffer.from(`${sudoPassword}\n`, 'utf8');
+          }
+          sudoPassword = '';
+          const remoteCommand = dockerSetup
+            ? dockerSetupCommand({ readSudoPassword: Boolean(stdinData) })
+            : input.command;
           if (typeof remoteCommand !== 'string' || !remoteCommand.trim()) {
             return send(400, { code: 'INVALID_COMMAND', error: '遠端命令不可空白' });
           }
@@ -1711,6 +1896,7 @@ function createServer({
           try {
             const code = await ssh.exec(dataFile, host, unlockedKeys.get(keyPath), remoteCommand, {
               signal: abort.signal,
+              ...(stdinData ? { stdinData } : {}),
               ...(typeof input.expectedFingerprint === 'string' ? { expectedFingerprint: input.expectedFingerprint } : {}),
               onStart: () => {
                 started = true;
@@ -1733,6 +1919,8 @@ function createServer({
             writeOutput('stdout', stdoutDecoder.end());
             writeOutput('stderr', stderrDecoder.end());
             res.end(JSON.stringify({ type: 'error', code: error.code, error: error.message }) + '\n');
+          } finally {
+            stdinData?.fill(0);
           }
           return;
         }

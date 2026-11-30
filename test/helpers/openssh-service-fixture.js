@@ -6,6 +6,7 @@ const { randomUUID } = require('node:crypto');
 const { spawn, spawnSync } = require('node:child_process');
 
 const ports = [2227, 2228];
+const wslDistro = process.env.SSHDECK_TEST_WSL_DISTRO || 'Ubuntu';
 
 // Windows host 直連 WSL 私有 eth0，避免 localhost relay 在大量雙向 SSH 資料時停滯。
 function getPrivateWslHostAddress() {
@@ -32,7 +33,7 @@ function runWsl(args, { input, timeoutMs = 20_000 } = {}) {
 }
 
 function runWslResult(args, { input, timeoutMs = 20_000 } = {}) {
-  return spawnSync('wsl.exe', ['-d', 'Ubuntu', '--', ...args], {
+  return spawnSync('wsl.exe', ['-d', wslDistro, '--', ...args], {
     input,
     encoding: 'utf8',
     windowsHide: true,
@@ -49,7 +50,7 @@ async function startWslSession({
   const readyMarker = `sshdeck-wsl-fixture-session-${randomUUID()}`;
   const child = spawnProcess('wsl.exe', [
     '-d',
-    'Ubuntu',
+    wslDistro,
     '--',
     'bash',
     '-lc',

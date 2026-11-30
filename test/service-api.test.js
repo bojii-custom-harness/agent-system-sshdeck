@@ -8,6 +8,8 @@ const { randomBytes, createHash } = require('node:crypto');
 const { utils } = require('ssh2');
 const { ServiceClient } = require('../lib/service-client');
 const { startService } = require('../lib/service-server');
+const ssh = require('../lib/ssh');
+const { dockerSetupCommand } = require('../lib/docker-setup');
 const { ENVELOPE_FORMAT } = require('../lib/service-store');
 const {
   api,
@@ -204,6 +206,75 @@ test('service API 加密憑證、雙重認證、鎖定／重啟與損壞資料 f
     for (const sentinel of tokenSentinels) {
       assert.equal(responses.includes(sentinel), false, 'service API response 不得包含 token sentinel');
     }
+
+    const cliDockerSetup = await api(server, '/v1/hosts/import-target/docker-setup', {
+      method: 'POST',
+      token: env.SSHDECK_SERVICE_TOKEN,
+      body: { sudoPassword: 'sudo-password-sentinel' },
+    });
+    assert.equal(cliDockerSetup.status, 403, 'sudo 密碼重試 route 僅允許 UI token');
+    assert.equal(cliDockerSetup.text.includes('sudo-password-sentinel'), false, '錯誤回應不得回傳 sudo 密碼');
+    const invalidDockerSetup = await api(server, '/v1/hosts/import-target/docker-setup', {
+      method: 'POST',
+      token: env.SSHDECK_UI_TOKEN,
+      body: { sudoPassword: 'line1\nline2' },
+    });
+    assert.equal(invalidDockerSetup.status, 400, '含換行密碼不可送入以 stdin 驗證的 sudo 流程');
+    assert.equal(invalidDockerSetup.text.includes('line1'), false, '驗證錯誤不得回傳 sudo 密碼');
+    const insecureServicePassword = await fetch(`${server.url}/v1/hosts/import-target/docker-setup`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${env.SSHDECK_UI_TOKEN}`,
+        'content-type': 'application/json',
+        origin: 'http://attacker.invalid',
+      },
+      body: JSON.stringify({ sudoPassword: 'service-transport-sentinel' }),
+    });
+    const insecureServicePayload = await insecureServicePassword.json();
+    assert.equal(insecureServicePassword.status, 400, 'service 也必須拒絕不安全的 sudo 密碼 Origin');
+    assert.equal(insecureServicePayload.code, 'INSECURE_SUDO_PASSWORD_TRANSPORT');
+    assert.equal(JSON.stringify(insecureServicePayload).includes('service-transport-sentinel'), false);
+    const sudoPassword = 'fixture-only-service-sudo-password';
+    const originalExec = ssh.exec;
+    let sshInvocation;
+    ssh.exec = async (_dataFile, _host, _passphrase, command, options) => {
+      sshInvocation = {
+        command,
+        stdinData: options.stdinData,
+        stdinSnapshot: options.stdinData && Buffer.from(options.stdinData),
+      };
+      options.onStart();
+      options.onStdout(Buffer.from('synthetic Docker setup output\n'));
+      return 0;
+    };
+    let dockerSetupResponse;
+    try {
+      dockerSetupResponse = await fetch(`${server.url}/v1/hosts/import-target/docker-setup`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${env.SSHDECK_UI_TOKEN}`,
+          'content-type': 'application/json',
+          origin: server.url,
+        },
+        body: JSON.stringify({ sudoPassword }),
+      });
+    } finally {
+      ssh.exec = originalExec;
+    }
+    const dockerSetupText = await dockerSetupResponse.text();
+    const dockerSetupEvents = dockerSetupText.trim().split('\n').map((line) => JSON.parse(line));
+    assert.equal(dockerSetupEvents.at(-1).code, 0);
+    assert.equal(dockerSetupText.includes(sudoPassword), false, 'NDJSON 不得回傳 sudo 密碼');
+    assert.equal(sshInvocation.command, dockerSetupCommand({ readSudoPassword: true }));
+    assert.equal(sshInvocation.command.includes(sudoPassword), false, '遠端 command 不得包含 sudo 密碼');
+    assert.deepEqual(sshInvocation.stdinSnapshot, Buffer.from(`${sudoPassword}\n`));
+    assert.equal(sshInvocation.stdinData.every((byte) => byte === 0), true, 'service 在 SSH 工作階段結束後清零 stdin buffer');
+    const arbitraryDockerSetup = await api(server, '/v1/hosts/import-target/docker-setup', {
+      method: 'POST',
+      token: env.SSHDECK_UI_TOKEN,
+      body: { command: 'docker system prune -af' },
+    });
+    assert.equal(arbitraryDockerSetup.status, 400, '專用 Docker setup route 不接受任意命令');
 
     const listed = await api(server, '/v1/keys', { token: env.SSHDECK_UI_TOKEN });
     assert.equal(listed.status, 200);

@@ -119,7 +119,7 @@ sshdeck host delete dev
 
 `sshdeck host check dev` 先檢查 SSH 登入，再以同一個遠端登入帳號執行 `docker info` 檢查 Docker CLI／daemon 實際可用性，分別呈現 SSH 與 Docker 結果。若 SSH 失敗，Docker 會標示為未執行；權限不足、Docker CLI 缺少或 daemon 無法使用會提供診斷。檢查不使用 sudo、不更改群組，也不建立／刪除容器。
 
-在 SSHDeck UI 選定有登入金鑰的主機後，可按「自動配置 Docker 環境」。使用者確認精確目標後，SSHDeck 只支援 Ubuntu 24.04／26.04 與 systemd：缺少 Docker 時使用 Ubuntu `docker.io` 套件安裝，並啟用／啟動 Docker systemd service。此操作需要 root 或已配置的非互動 `sudo -n`；不支援的系統、缺少權限或安裝失敗時會顯示遠端輸出與非零結果。Docker 已可用時，操作會冪等結束、不重複安裝。
+在 SSHDeck UI 選定有登入金鑰的主機後，可按「自動配置 Docker 環境」。使用者確認精確目標後，SSHDeck 只支援 Ubuntu 24.04／26.04 與 systemd：缺少 Docker 時使用 Ubuntu `docker.io` 套件安裝，並啟用／啟動 Docker systemd service。此操作需要 root 或 sudo 權限；若 sudo 需要密碼，UI 會在該次操作中要求輸入一次，並只經 SSH stdin 傳送，不保存至設定或磁碟，也不放入命令列、URL 或 log。為保護密碼，瀏覽器與 SSHDeck service 連線須使用 HTTPS 或 localhost。密碼錯誤／權限不足、不支援的系統或安裝失敗時會顯示遠端輸出與非零結果；sudo 密碼驗證成功前不會開始安裝。Docker 已可用時，操作會冪等結束、不重複安裝。
 
 自動配置不會將登入帳號加入 `docker` 群組（該群組近似 root 權限），也不會改寫 Docker daemon 設定或刪改既有容器、映像、volume、網路與資料。若 Docker 已安裝並啟動，但目前登入帳號沒有 daemon 權限，介面會顯示部分完成；請依下方管理員指南自行評估授權。中斷 SSH 只會關閉本機工作階段，不保證已開始的遠端 apt／systemd 程序停止；SSHDeck 不會自動重送命令。
 
@@ -157,6 +157,6 @@ cp -a "${XDG_DATA_HOME:-$HOME/.local/share}/sshdeck" "$HOME/sshdeck-backup"
 
 standalone Web 服務與終端機 WebSocket 僅綁定 loopback，並檢查 Host／Origin。service mode 的非 loopback 部署必須依 service API 文件設定隔離網路、TLS ingress 及精確 UI adapter allowlist；不要將未受保護的介面直接公開。SSH 連線使用端點範圍 host key trust；無可信管道可比對指紋時，應拒絕首次連線並先向主機管理者確認。密語不持久保存，service 重啟後須重新解鎖。
 
-`host check` 分開顯示 SSH 與 Docker。SSH 失敗時 Docker 標示未執行；Docker 權限不足時，先依 `sshdeck guide <別名>` 的管理員指南授權，再完整登出／重新登入遠端帳號並重新檢查。Docker 群組是主機高權限，不是容器層級隔離；不要把不受信任的帳號加入。一般能力檢查不會 sudo 或修復群組；只有使用者明確確認「自動配置 Docker 環境」後，安裝流程才會以 `sudo -n` 安裝 Ubuntu 套件及啟動 Docker service。
+`host check` 分開顯示 SSH 與 Docker。SSH 失敗時 Docker 標示未執行；Docker 權限不足時，先依 `sshdeck guide <別名>` 的管理員指南授權，再完整登出／重新登入遠端帳號並重新檢查。Docker 群組是主機高權限，不是容器層級隔離；不要把不受信任的帳號加入。一般能力檢查不會 sudo 或修復群組；只有使用者明確確認「自動配置 Docker 環境」後，安裝流程才會以 `sudo -n` 或使用者當次輸入的 sudo 密碼安裝 Ubuntu 套件及啟動 Docker service。
 
 本輪實際驗證平台為 Windows 10 Home（OS build 26200）／Node.js 24 與 Linux Debian 12／Node.js 22，連接隔離 Linux OpenSSH／Docker 測試主機；macOS 相容性路徑保留，但依使用者決定未實測。請以各 ticket 的 Verification notes 為準，不將 macOS 標示為已驗證。
