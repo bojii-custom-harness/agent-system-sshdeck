@@ -22,8 +22,10 @@ test('Docker 配置命令只封裝固定腳本，支援範圍與權限檢查先�
   assert.match(DOCKER_SETUP_SCRIPT, /fail 26 'A sudo password is required/);
   assert.match(DOCKER_SETUP_SCRIPT, /apt-get install -y docker\.io/);
   assert.match(DOCKER_SETUP_SCRIPT, /systemctl enable --now docker/);
-  assert.match(DOCKER_SETUP_SCRIPT, /No docker-group membership was changed/);
-  assert.doesNotMatch(DOCKER_SETUP_SCRIPT, /usermod|docker system prune|docker rm|docker volume rm/);
+  assert.match(DOCKER_SETUP_SCRIPT, /usermod -aG docker/);
+  assert.match(DOCKER_SETUP_SCRIPT, /visudo -cf/);
+  assert.match(DOCKER_SETUP_SCRIPT, /runuser -u/);
+  assert.doesNotMatch(DOCKER_SETUP_SCRIPT, /docker system prune|docker rm|docker volume rm|chmod 777/);
   assert.ok(DOCKER_SETUP_SCRIPT.indexOf('Unsupported Ubuntu release') < DOCKER_SETUP_SCRIPT.indexOf('apt-get update'));
   assert.ok(DOCKER_SETUP_SCRIPT.indexOf('systemd must be running as PID 1') < DOCKER_SETUP_SCRIPT.indexOf('apt-get update'));
   assert.ok(DOCKER_SETUP_SCRIPT.indexOf('command -v systemctl') < DOCKER_SETUP_SCRIPT.indexOf('apt-get update'));

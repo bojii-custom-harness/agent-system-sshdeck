@@ -42,7 +42,7 @@ npm install -g https://github.com/bojii-custom-harness/agent-system-sshdeck/rele
 
 ### 版本與發行
 
-套件版本：`0.1.10`
+套件版本：`0.1.11`
 
 GitHub Actions 會在推送符合 `package.json` 版本的 `v*` tag 後，執行測試、打包及安裝驗證，成功後建立 GitHub Release 與公開下載附件；此套件不發布至 npm registry。
 
@@ -121,9 +121,9 @@ sshdeck host delete dev
 
 在 SSHDeck UI 選定有登入金鑰的主機後，可按「自動配置 Docker 環境」。使用者確認精確目標後，SSHDeck 只支援 Ubuntu 24.04／26.04 與 systemd：缺少 Docker 時使用 Ubuntu `docker.io` 套件安裝，並啟用／啟動 Docker systemd service。此操作需要 root 或 sudo 權限；若 sudo 需要密碼，UI 會在該次操作中要求輸入一次，並只經 SSH stdin 傳送，不保存至設定或磁碟，也不放入命令列、URL 或 log。為保護密碼，瀏覽器與 SSHDeck service 連線須使用 HTTPS 或 localhost。密碼錯誤／權限不足、不支援的系統或安裝失敗時會顯示遠端輸出與非零結果；sudo 密碼驗證成功前不會開始安裝。Docker 已可用時，操作會冪等結束、不重複安裝。
 
-自動配置不會將登入帳號加入 `docker` 群組（該群組近似 root 權限），也不會改寫 Docker daemon 設定或刪改既有容器、映像、volume、網路與資料。若 Docker 已安裝並啟動，但目前登入帳號沒有 daemon 權限，介面會顯示部分完成；請依下方管理員指南自行評估授權。中斷 SSH 只會關閉本機工作階段，不保證已開始的遠端 apt／systemd 程序停止；SSHDeck 不會自動重送命令。
+使用者確認自動配置後，會將登入帳號加入 `docker` 群組，並以經 `visudo` 驗證的 `/etc/sudoers.d/zz-sshdeck-<UID>` 設定持續的免密 sudo 管理權限，供 Workspace Main 與 Agent Bot 的後續部署使用。腳本以新的帳號群組環境驗證 Docker daemon 與不依賴密碼快取的 sudo 權限後才回報成功；後續 SSH 操作會建立新連線。配置保留 Docker daemon 設定、既有容器、映像、volume、網路與資料；映像下載連線與 Agent Bot 專用初始化仍由後續部署驗證。中斷 SSH 只會關閉本機工作階段，不保證已開始的遠端 apt／systemd 程序停止；SSHDeck 不會自動重送命令。
 
-`sshdeck guide dev` 的 Docker 段落說明：Docker 可由管理員預先安裝，或在支援的 Ubuntu 主機使用上方的自動配置操作；只有管理員確認後才手動執行 `sudo usermod -aG docker <登入帳號>`，再讓該帳號完整登出並重新登入，之後重新執行 `host check`。Docker 群組具有主機高權限影響，近似 root 權限，並非每位帳號只管理自己的容器；sshdeck 不會自動授權或提供使用者間容器隔離。容器建立／啟動／查看請透過 `sshdeck exec` 使用一般遠端 Docker 命令。
+`sshdeck guide dev` 保留手動配置方式：管理員可執行 `sudo usermod -aG docker <登入帳號>`，再讓該帳號完整登出並重新登入，之後重新執行 `host check`；也可使用上述自動配置操作完成授權。Docker 群組具有近似 root 的主機權限，並非每位帳號只管理自己的容器，SSHDeck 不提供使用者間容器隔離。容器建立／啟動／查看請透過 `sshdeck exec` 使用一般遠端 Docker 命令。
 
 CLI 在需要時會以隱藏輸入方式詢問私鑰密語。密語不寫入設定檔、命令參數或日誌。瀏覽器介面使用密碼欄位輸入密語，僅在本機服務記憶體中保留，服務停止或按下「鎖定已解鎖金鑰」後清除。
 

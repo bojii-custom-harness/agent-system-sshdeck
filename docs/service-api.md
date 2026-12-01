@@ -58,7 +58,7 @@ Authorization: Bearer <server-side-token>
 | `DELETE /v1/keys/{id}` | UI token | 只可刪除未關聯金鑰；仍有任何主機關聯時以 `409 KEY_IN_USE` 拒絕。 |
 | `POST /v1/hosts/{alias}/check` | CLI 或 UI token | 以服務憑證檢查 SSH；不設定 `expectedFingerprint` 時未知／變更指紋回 `409`。 |
 | `POST /v1/hosts/{alias}/exec` | CLI 或 UI token | JSON `{ "command": "..." }`，以 NDJSON 回傳單次遠端命令串流。 |
-| `POST /v1/hosts/{alias}/docker-setup` | 僅 UI token | 執行 SSHDeck 內建的固定 Docker 配置腳本；JSON 僅接受可選的 `expectedFingerprint` 與 `sudoPassword`，不接受任意命令。 |
+| `POST /v1/hosts/{alias}/docker-setup` | 僅 UI token | 執行固定 Docker 配置腳本，包含登入帳號的 docker 群組與持續免密 sudo 授權，驗證兩者可用後才成功；JSON 僅接受可選的 `expectedFingerprint` 與 `sudoPassword`，不接受任意命令。 |
 | `GET /v1/hosts/{alias}/terminal` | 僅 UI token | WebSocket upgrade，建立該受管 alias 的互動 SSH PTY；拒絕 CLI token、未知主機及手動鎖定狀態。 |
 | `POST /v1/lock`、`POST /v1/unlock` | UI token | 手動鎖定／明確解鎖所有服務金鑰。解鎖只在服務端完成。 |
 | `POST /v1/hosts/{alias}/tcp-tunnel-targets` | 僅 UI token | 為單一受管 alias 建立暫存、精確 TCP target grant；不由 UI adapter 代理。 |

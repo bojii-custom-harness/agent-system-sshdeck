@@ -258,15 +258,15 @@ test('Chromium：SSHDeck 主機頁可確認並執行固定 Docker 配置，拒�
     await page.evaluate(() => { window.__dockerConfirmAccept = true; });
     await setupButton.click();
     await page.locator('#docker-setup-sessions .docker-setup-session').first()
-      .getByText('Docker 已配置，且目前 SSH 登入帳號可使用 Docker。').waitFor();
+      .getByText('Docker 已配置，已驗證登入帳號的 Docker 與免密 sudo 權限；後續部署會使用新的 SSH 連線。').waitFor();
     const confirmationMessages = await page.evaluate(() => window.__dockerConfirmMessages);
     assert.ok(confirmationMessages.some((message) => (
       message.includes('fixture-host（root@ubuntu-fixture:22）')
       && message.includes('Ubuntu 24.04／26.04 與 systemd')
       && message.includes('遠端 root 或 sudo 權限')
       && message.includes('本次操作中詢問一次，不會保存')
-      && message.includes('不會將登入帳號加入 docker 群組')
-      && message.includes('不會更動既有容器、映像、volume 或資料')
+      && message.includes('會將登入帳號加入 docker 群組')
+      && message.includes('持續的免密 sudo 管理權限')
     )));
     assert.equal(service.execRequests.length, 2, '首次 host-key challenge 後應以已確認指紋重試一次');
     assert.equal(service.execRequests[0].expectedFingerprint, undefined);
@@ -288,7 +288,7 @@ test('Chromium：SSHDeck 主機頁可確認並執行固定 Docker 配置，拒�
     await passwordInput.fill(testPassword);
     await passwordDialog.getByRole('button', { name: '繼續配置' }).click();
     await page.locator('#docker-setup-sessions .docker-setup-session').first()
-      .getByText('Docker 已配置，且目前 SSH 登入帳號可使用 Docker。').waitFor();
+      .getByText('Docker 已配置，已驗證登入帳號的 Docker 與免密 sudo 權限；後續部署會使用新的 SSH 連線。').waitFor();
     assert.equal(await passwordDialog.evaluate((dialog) => dialog.open), false);
     assert.equal(await passwordInput.inputValue(), '', '送出後立即清除密碼欄位');
     assert.equal(service.execRequests.length, requestsBeforePassword + 2, 'sudo 密碼只觸發一次固定配置重試');
@@ -328,11 +328,11 @@ test('Chromium：SSHDeck 主機頁可確認並執行固定 Docker 配置，拒�
     const requestsBeforePermission = service.execRequests.length;
     service.execBehavior = 'permission-denied';
     await page.locator('#setup-docker').click();
-    await page.getByText(/Docker 已安裝並啟動，但目前 SSH 登入帳號沒有 Docker daemon 權限/).waitFor();
+    await page.getByText(/Docker 已啟動，但登入帳號的 Docker 或免密 sudo 權限驗證失敗/).waitFor();
     assert.equal(service.execRequests.length, requestsBeforePermission + 1, '部分完成不得自動重送');
     assert.match(
       await page.locator('#docker-setup-sessions .docker-setup-session').first().textContent(),
-      /未自動加入 docker 群組/,
+      /配置尚未完成/,
     );
 
     const oldFingerprint = service.trustedFingerprint;
@@ -342,7 +342,7 @@ test('Chromium：SSHDeck 主機頁可確認並執行固定 Docker 配置，拒�
     const requestsBeforeChangedKey = service.execRequests.length;
     await page.locator('#setup-docker').click();
     await page.locator('#docker-setup-sessions .docker-setup-session').first()
-      .getByText('Docker 已配置，且目前 SSH 登入帳號可使用 Docker。').waitFor();
+      .getByText('Docker 已配置，已驗證登入帳號的 Docker 與免密 sudo 權限；後續部署會使用新的 SSH 連線。').waitFor();
     assert.equal(service.execRequests.length, requestsBeforeChangedKey + 2, '指紋變更須確認後只重送一次固定命令');
     assert.equal(service.execRequests[requestsBeforeChangedKey].expectedFingerprint, undefined);
     assert.equal(service.execRequests[requestsBeforeChangedKey + 1].expectedFingerprint, newFingerprint);
@@ -365,7 +365,7 @@ test('Chromium：SSHDeck 主機頁可確認並執行固定 Docker 配置，拒�
     await page.evaluate(() => { window.__fingerprintConfirmAccept = true; });
     await page.locator('#setup-docker').click();
     await page.locator('#docker-setup-sessions .docker-setup-session').first()
-      .getByText('Docker 已配置，且目前 SSH 登入帳號可使用 Docker。').waitFor();
+      .getByText('Docker 已配置，已驗證登入帳號的 Docker 與免密 sudo 權限；後續部署會使用新的 SSH 連線。').waitFor();
     assert.equal(service.execRequests.length, requestsBeforeAcceptedFingerprint + 2);
     assert.equal(service.execRequests[requestsBeforeAcceptedFingerprint + 1].expectedFingerprint, newerFingerprint);
     assert.equal(service.trustedFingerprint, newerFingerprint);
@@ -382,7 +382,7 @@ test('Chromium：SSHDeck 主機頁可確認並執行固定 Docker 配置，拒�
     await page.evaluate(() => { window.__serviceUnlockConfirmAccept = true; });
     await page.locator('#setup-docker').click();
     await page.locator('#docker-setup-sessions .docker-setup-session').first()
-      .getByText('Docker 已配置，且目前 SSH 登入帳號可使用 Docker。').waitFor();
+      .getByText('Docker 已配置，已驗證登入帳號的 Docker 與免密 sudo 權限；後續部署會使用新的 SSH 連線。').waitFor();
     assert.equal(service.execRequests.length, requestsBeforeUnlock + 2, '明確解鎖後只重送一次固定命令');
     assert.equal(service.unlockRequests, 1);
 

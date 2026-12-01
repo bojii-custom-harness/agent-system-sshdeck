@@ -1286,7 +1286,7 @@ async function configureDocker(host, button) {
     '將在遠端主機 ' + target + ' 自動配置 Docker。\\n\\n'
     + '只支援 Ubuntu 24.04／26.04 與 systemd；缺少 Docker 時會使用 apt 安裝 Ubuntu docker.io 套件，並啟用／啟動 Docker。'
     + '需要遠端 root 或 sudo 權限；若 sudo 要求密碼，SSHDeck 會在本次操作中詢問一次，不會保存。\\n'
-    + '不會將登入帳號加入 docker 群組，不會改寫 Docker daemon 設定，也不會更動既有容器、映像、volume 或資料。\\n\\n'
+    + '會將登入帳號加入 docker 群組並設定持續的免密 sudo 管理權限，供 Workspace Main 與 Agent Bot 部署使用。既有容器、映像、volume 與 Docker daemon 設定會保留。\\n\\n'
     + '確認只對上述主機執行？',
   );
   if (!confirmed) return;
@@ -1342,14 +1342,14 @@ async function configureDocker(host, button) {
     }
     cancel.disabled = true;
     if (exitCode === 0) {
-      status.textContent = 'Docker 已配置，且目前 SSH 登入帳號可使用 Docker。';
+      status.textContent = 'Docker 已配置，已驗證登入帳號的 Docker 與免密 sudo 權限；後續部署會使用新的 SSH 連線。';
       try {
         await window.sshdeck.services.checkHost(host);
       } catch (reason) {
         status.textContent += ' SSHDeck 後續主機檢查未完成：' + reason.message;
       }
     } else if (exitCode === 24) {
-      status.textContent = 'Docker 已安裝並啟動，但目前 SSH 登入帳號沒有 Docker daemon 權限；未自動加入 docker 群組。請依管理員指南明確處理後重新登入。';
+      status.textContent = 'Docker 已啟動，但登入帳號的 Docker 或免密 sudo 權限驗證失敗，配置尚未完成。請檢視輸出後重試。';
     } else if (exitCode === 27) {
       status.textContent = 'sudo 密碼錯誤，或此 SSH 登入帳號沒有 sudo 權限；尚未開始安裝。請確認後明確重試。';
     } else {
