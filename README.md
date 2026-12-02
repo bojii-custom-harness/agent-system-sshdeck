@@ -42,7 +42,7 @@ npm install -g https://github.com/bojii-custom-harness/agent-system-sshdeck/rele
 
 ### 版本與發行
 
-套件版本：`0.1.11`
+套件版本：`0.1.12`
 
 GitHub Actions 會在推送符合 `package.json` 版本的 `v*` tag 後，執行測試、打包及安裝驗證，成功後建立 GitHub Release 與公開下載附件；此套件不發布至 npm registry。
 
@@ -119,7 +119,7 @@ sshdeck host delete dev
 
 `sshdeck host check dev` 先檢查 SSH 登入，再以同一個遠端登入帳號執行 `docker info` 檢查 Docker CLI／daemon 實際可用性，分別呈現 SSH 與 Docker 結果。若 SSH 失敗，Docker 會標示為未執行；權限不足、Docker CLI 缺少或 daemon 無法使用會提供診斷。檢查不使用 sudo、不更改群組，也不建立／刪除容器。
 
-在 SSHDeck UI 選定有登入金鑰的主機後，可按「自動配置 Docker 環境」。使用者確認精確目標後，SSHDeck 只支援 Ubuntu 24.04／26.04 與 systemd：缺少 Docker 時使用 Ubuntu `docker.io` 套件安裝，並啟用／啟動 Docker systemd service。此操作需要 root 或 sudo 權限；若 sudo 需要密碼，UI 會在該次操作中要求輸入一次，並只經 SSH stdin 傳送，不保存至設定或磁碟，也不放入命令列、URL 或 log。為保護密碼，瀏覽器與 SSHDeck service 連線須使用 HTTPS 或 localhost。密碼錯誤／權限不足、不支援的系統或安裝失敗時會顯示遠端輸出與非零結果；sudo 密碼驗證成功前不會開始安裝。Docker 已可用時，操作會冪等結束、不重複安裝。
+在 SSHDeck UI 選定有登入金鑰的主機後，可按「自動配置 Docker 環境」。使用者確認精確目標後，SSHDeck 依實際工具與權限配置，不限制 Ubuntu 發行版本：缺少 Docker 時使用 `apt-get` 安裝 `docker.io`，並啟用／啟動 Docker systemd service。此操作需要 systemd 與 root 或 sudo 權限；若 sudo 需要密碼，UI 會在該次操作中要求輸入一次，並只經 SSH stdin 傳送，不保存至設定或磁碟，也不放入命令列、URL 或 log。為保護密碼，瀏覽器與 SSHDeck service 連線須使用 HTTPS 或 localhost。密碼錯誤／權限不足、缺少必要工具或安裝失敗時會顯示遠端輸出與非零結果；sudo 密碼驗證成功前不會開始安裝。Docker 與所需權限已可用時，操作會冪等結束、不重複安裝。
 
 使用者確認自動配置後，會將登入帳號加入 `docker` 群組，並以經 `visudo` 驗證的 `/etc/sudoers.d/zz-sshdeck-<UID>` 設定持續的免密 sudo 管理權限，供 Workspace Main 與 Agent Bot 的後續部署使用。腳本以新的帳號群組環境驗證 Docker daemon 與不依賴密碼快取的 sudo 權限後才回報成功；後續 SSH 操作會建立新連線。配置保留 Docker daemon 設定、既有容器、映像、volume、網路與資料；映像下載連線與 Agent Bot 專用初始化仍由後續部署驗證。中斷 SSH 只會關閉本機工作階段，不保證已開始的遠端 apt／systemd 程序停止；SSHDeck 不會自動重送命令。
 

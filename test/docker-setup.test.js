@@ -13,8 +13,10 @@ test('Docker 配置命令只封裝固定腳本，支援範圍與權限檢查先�
   const match = /^sh -c "\$\(printf '%s' '([A-Za-z0-9+/=]+)' \| base64 -d\)"$/.exec(command);
   assert.ok(match, '遠端命令應使用 base64 封裝固定 shell script');
   assert.equal(Buffer.from(match[1], 'base64').toString('utf8'), DOCKER_SETUP_SCRIPT);
-  assert.match(DOCKER_SETUP_SCRIPT, /ID:-.*ubuntu/);
-  assert.match(DOCKER_SETUP_SCRIPT, /24\.04\|26\.04/);
+  for (const script of [DOCKER_SETUP_SCRIPT, DOCKER_SETUP_PASSWORD_SCRIPT]) {
+    assert.doesNotMatch(script, /VERSION_ID|\/etc\/os-release|Unsupported Ubuntu release/);
+    assert.match(script, /command -v apt-get/);
+  }
   assert.match(DOCKER_SETUP_SCRIPT, /\/proc\/1\/comm/);
   assert.match(DOCKER_SETUP_SCRIPT, /systemd must be running as PID 1/);
   assert.match(DOCKER_SETUP_SCRIPT, /command -v systemctl/);
@@ -26,13 +28,11 @@ test('Docker 配置命令只封裝固定腳本，支援範圍與權限檢查先�
   assert.match(DOCKER_SETUP_SCRIPT, /visudo -cf/);
   assert.match(DOCKER_SETUP_SCRIPT, /runuser -u/);
   assert.doesNotMatch(DOCKER_SETUP_SCRIPT, /docker system prune|docker rm|docker volume rm|chmod 777/);
-  assert.ok(DOCKER_SETUP_SCRIPT.indexOf('Unsupported Ubuntu release') < DOCKER_SETUP_SCRIPT.indexOf('apt-get update'));
   assert.ok(DOCKER_SETUP_SCRIPT.indexOf('systemd must be running as PID 1') < DOCKER_SETUP_SCRIPT.indexOf('apt-get update'));
   assert.ok(DOCKER_SETUP_SCRIPT.indexOf('command -v systemctl') < DOCKER_SETUP_SCRIPT.indexOf('apt-get update'));
   assert.ok(DOCKER_SETUP_SCRIPT.indexOf('sudo -n true') < DOCKER_SETUP_SCRIPT.indexOf('apt-get update'));
   const packageInstall = DOCKER_SETUP_SCRIPT.indexOf('apt-get install -y docker.io');
   for (const preflight of [
-    'Unsupported Ubuntu release',
     'systemd must be running as PID 1',
     'A sudo password is required for this one-time Docker setup.',
   ]) {
