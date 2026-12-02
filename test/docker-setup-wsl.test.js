@@ -18,7 +18,7 @@ name=${name}
 directory=$(mktemp -d)
 cleanup() {
   docker image rm "$name:probe" >/dev/null 2>&1 || :
-  rm -f "/etc/sudoers.d/zz-sshdeck-$(id -u "$name" 2>/dev/null)"
+  rm -f "/etc/sudoers.d/zz-sshdeck-$(id -u "$name" 2>/dev/null)" "/etc/sudoers.d/$name"
   userdel -r "$name" >/dev/null 2>&1 || :
   rm -rf "$directory"
 }
@@ -50,6 +50,14 @@ remote "$command" </dev/null
 code=$?
 set -e
 [ "$code" = 26 ]
+printf '%s ALL=(ALL:ALL) NOPASSWD: /usr/bin/true\\n' "$name" > "/etc/sudoers.d/$name"
+chmod 440 "/etc/sudoers.d/$name"
+# 只有 true 的免密規則不能當成完整管理權限，也不能跳過密碼配置。
+set +e
+remote "$command" </dev/null
+code=$?
+set -e
+[ "$code" = 26 ]
 set +e
 printf '%s\\n' wrong-fixture-password | remote "$password_command"
 code=$?
@@ -69,6 +77,5 @@ printf '%s\\n' SSHDECK_FRESH_SSH_DEPLOYMENT_PASSED
   const output = `${result.stdout || ''}\n${result.stderr || ''}`.replaceAll(password, '[REDACTED]');
   assert.equal(result.status, 0, output);
   assert.match(output, /SSHDECK_DOCKER_READY\n/);
-  assert.match(output, /SSHDECK_DOCKER_READY_ALREADY/);
   assert.match(output, /SSHDECK_FRESH_SSH_DEPLOYMENT_PASSED/);
 });

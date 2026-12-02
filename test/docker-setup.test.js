@@ -20,7 +20,7 @@ test('Docker 配置命令只封裝固定腳本，支援範圍與權限檢查先�
   assert.match(DOCKER_SETUP_SCRIPT, /\/proc\/1\/comm/);
   assert.match(DOCKER_SETUP_SCRIPT, /systemd must be running as PID 1/);
   assert.match(DOCKER_SETUP_SCRIPT, /command -v systemctl/);
-  assert.match(DOCKER_SETUP_SCRIPT, /sudo -n true/);
+  assert.match(DOCKER_SETUP_SCRIPT, /sudo -n -- sh -c/);
   assert.match(DOCKER_SETUP_SCRIPT, /fail 26 'A sudo password is required/);
   assert.match(DOCKER_SETUP_SCRIPT, /apt-get install -y docker\.io/);
   assert.match(DOCKER_SETUP_SCRIPT, /systemctl enable --now docker/);
@@ -30,7 +30,7 @@ test('Docker 配置命令只封裝固定腳本，支援範圍與權限檢查先�
   assert.doesNotMatch(DOCKER_SETUP_SCRIPT, /docker system prune|docker rm|docker volume rm|chmod 777/);
   assert.ok(DOCKER_SETUP_SCRIPT.indexOf('systemd must be running as PID 1') < DOCKER_SETUP_SCRIPT.indexOf('apt-get update'));
   assert.ok(DOCKER_SETUP_SCRIPT.indexOf('command -v systemctl') < DOCKER_SETUP_SCRIPT.indexOf('apt-get update'));
-  assert.ok(DOCKER_SETUP_SCRIPT.indexOf('sudo -n true') < DOCKER_SETUP_SCRIPT.indexOf('apt-get update'));
+  assert.ok(DOCKER_SETUP_SCRIPT.indexOf('sudo -n -- sh -c') < DOCKER_SETUP_SCRIPT.indexOf('apt-get update'));
   const packageInstall = DOCKER_SETUP_SCRIPT.indexOf('apt-get install -y docker.io');
   for (const preflight of [
     'systemd must be running as PID 1',
